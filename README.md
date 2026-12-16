@@ -1,0 +1,2 @@
+# echoJoJo
+Chess trainer
