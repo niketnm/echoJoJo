@@ -1,6 +1,6 @@
 # ChessMentor — High-Level Design (HLD)
 
-**Version:** 1.0  
+**Version:** 2.0 — TypeScript-first  
 **Author:** Niket Malihalli  
 **Status:** Proposed  
 **Reference:** [ChessMentor PR/FAQ & PRD](ChessMentor_PRFAQ_PRD.md)  
@@ -29,12 +29,12 @@ The MVP supports one local user and an initial import of up to 50 completed stan
 
 ## 3. System architecture
 
-Use a modular monolith (the Python core) with independently scalable CPU-bound workers, a separate TypeScript host and frontend. Five MCP servers are logical interfaces within the core, not five mandatory deployments.
+Use a TypeScript modular monolith with independently scalable worker processes, a separate TypeScript host and React/Next.js frontend. Five MCP server packages are logical interfaces composed into one core deployment, not five mandatory deployments. The first vertical slice runs only the host CLI and Lichess MCP server. This revision supersedes the technology choices in the original PRD; product requirements remain unchanged.
 
 ```mermaid
 flowchart TD
     UI[Next.js browser UI] -->|REST| HOST[TypeScript application and MCP host]
-    HOST -->|Ordinary application REST| CORE[Python core domain services]
+    HOST -->|Ordinary application REST| CORE[TypeScript core domain services]
     HOST <-->|Tool calling| LLM[Ollama or configurable LLM]
     HOST --> CM[MCP client manager]
     subgraph MCP[Five logical MCP endpoints]
@@ -55,11 +55,12 @@ flowchart TD
     T --> CORE
     K --> CORE
     CORE <-->|Structured data and vectors| DB[(PostgreSQL + pgvector)]
-    CORE -->|Sequential public API| EXT[Lichess]
+    CORE -->|Profile lookups via shared rate gate| EXT[Lichess]
     CORE -->|Curated ingestion| DOC[Licensed knowledge sources]
-    W[Python analysis workers] <-->|Durable job claims and results| DB
-    W -->|UCI| SF[Stockfish processes]
-    W --> CH[Shared Python chess domain library]
+    W[TypeScript job workers] <-->|Durable job claims and results| DB
+    W -->|UCI, analysis workers| SF[Stockfish processes]
+    W -->|Game export, ingestion worker| EXT
+    W --> CH[Shared chess-core package]
 ```
 
 The frontend never talks directly to the engine, database, LLM or MCP servers. The host calls internal REST for ordinary dashboard and user-action flows; agentic workflows use MCP. MCP tool handlers and internal REST routes delegate to the same domain services.
@@ -70,13 +71,33 @@ The frontend never talks directly to the engine, database, LLM or MCP servers. T
 |---|---|---|
 | Frontend | Next.js / React | Onboarding, game replay, board, training, dashboard and chat |
 | Application backend / MCP host | Node.js / TypeScript | Public REST, session context, LLM orchestration, tool policy, streaming, validated responses |
-| Core service | Python / FastAPI / MCP SDK | API ingestion, chess rules, analysis scheduling, aggregation, exercises, retrieval, persistence |
-| Worker | Python / python-chess / Stockfish | Lease jobs, replay, bounded engine evaluation, detectors, result persistence, retries |
+| Core service | Node.js / Fastify / MCP TypeScript SDK | API ingestion, chess rules, analysis scheduling, aggregation, exercises, retrieval, persistence |
+| Worker | Node.js / chess.js / Stockfish | Lease jobs, replay, bounded engine evaluation, detectors, result persistence, retries |
 | Data store | PostgreSQL + pgvector | Games, positions, results, jobs, learning state, chunks, vectors and traces |
 | Model runtime | Ollama or adapter | Tool selection and evidence-backed natural-language explanation |
 | External sources | Lichess, licensed documents | Public game records and curated instructional material |
 
-The Python worker shares the core domain library but runs in a separate process. The game/learning/knowledge services own their logical schemas. Cross-domain operations use defined service interfaces rather than reaching into arbitrary tables.
+The TypeScript worker imports the shared core domain packages but runs in a separate process. The game/learning/knowledge services own their logical schemas. Cross-domain operations use defined service interfaces rather than reaching into arbitrary tables.
+
+### 4.1 Technology baseline
+
+| Concern | Selected technology |
+|---|---|
+| Application runtime | Node.js supported LTS, TypeScript strict mode, ESM |
+| Monorepo | pnpm workspaces, single lockfile, shared TypeScript settings |
+| Web | React / Next.js, chessboard component |
+| REST | Fastify, shared Zod schemas |
+| MCP | Official TypeScript SDK v2 stable line; client, server and Node transport packages; pin compatible versions |
+| Lichess adapter | Node fetch, streaming NDJSON, AbortSignal |
+| Chess logic | chess.js for legal replay, Stockfish native binary for evaluations |
+| Persistence | PostgreSQL, pgvector, Drizzle ORM, node-postgres, reviewed SQL migrations |
+| Job processing | Node worker processes, PostgreSQL lease-based queue |
+| LLM/embeddings | Provider interfaces, Ollama local by default; optional OpenAI/Anthropic adapters |
+| Tests | Vitest, Playwright, ephemeral PostgreSQL, fixture UCI process |
+| Telemetry | Structured logs, OpenTelemetry |
+| Local runtime | Docker Compose; native Stockfish and Ollama supported |
+
+The MCP SDK v2 package layout differs from the earlier v1 walkthrough: use one release line consistently and verify the transport API against the pinned release. TypeScript schemas are shared as runtime validators and inferred types, not merely compile-time interfaces. Stockfish is the only native chess evaluation executable; no Python runtime is required.
 
 ## 5. MCP architecture
 
@@ -107,7 +128,7 @@ flowchart TD
 | Training | /mcp/training | Exercises, plans, attempts and progress |
 | Knowledge | /mcp/knowledge | Concept retrieval, relevant positions and source metadata |
 
-**Transport decision:** Streamable HTTP on an internal network for the integrated application; stdio is optional for local diagnostics. Avoid legacy SSE transport for new integrations. Mounted MCP ASGI subapps need lifecycle management for their session managers; the LLD specifies startup and shutdown acceptance checks.
+**Transport decision:** Streamable HTTP on an internal network for the integrated application; stdio is optional for local diagnostics. Avoid legacy SSE transport for new integrations. Use SDK-owned Streamable HTTP server transports with endpoint-specific session registries, explicit startup and shutdown, and a Node HTTP adapter. REST handling remains in Fastify; the LLD specifies lifecycle and route acceptance checks.
 
 Host initialization: load trusted configuration → connect each client → negotiate capabilities → discover tools (including pagination) → register only allowlisted schemas → validate tool calls and output.
 
@@ -183,7 +204,7 @@ Sync state and game/job insertion must be durable. Game insertion and analysis j
 ## 8. Chess analysis pipeline
 
 1. Worker claims an analysis job with lease and claim token.
-2. Replay original game with python-chess, retaining move history.
+2. Replay original game with chess.js, retaining the initial FEN and complete legal move history.
 3. Analyze pre-move positions at a bounded node budget; evaluate actual move in the same root position.
 4. Reanalyze important positions with a deeper budget and candidate lines.
 5. Normalize scores from the moving player's perspective.
@@ -282,7 +303,7 @@ stateDiagram-v2
 
 Store type, payload references, unique idempotency key, attempt count, availability time, lease fields, error and result. Delivery is at-least-once with idempotent effects, not exactly-once processing. Claim and result writes are transactional. Retry only recoverable errors; persist terminal failures and expose user-facing status.
 
-A dedicated broker is not required at the initial volume. Revisit this decision when queue throughput or operational requirements justify it.
+A dedicated broker is not required at the initial volume. Keep PostgreSQL-backed jobs so domain changes and job enqueue remain atomic. BullMQ/Redis is an optional later replacement when throughput or operational requirements justify it; that migration would require transactional outbox and idempotent consumers.
 
 ## 13. Public application API
 
@@ -313,14 +334,16 @@ Long-running requests return HTTP 202 and job ID; initial UI polls status. Progr
 flowchart LR
     B[Browser] --> WEB[Next.js :3000]
     WEB --> HOST[Node host :8080]
-    HOST --> CORE[Python core :8000]
+    HOST --> CORE[TypeScript core REST :8000]
+    HOST -->|MCP| MCP[Core MCP listener :8001]
+    MCP --> CORE
     HOST --> O[Ollama :11434]
     CORE --> DB[(PostgreSQL + pgvector)]
-    WORKER[Python + Stockfish worker] <--> DB
+    WORKER[Node.js + Stockfish worker] <--> DB
     CORE --> LI[Lichess API]
 ```
 
-Frontend, host, core, database and workers can run in Docker Compose. Stockfish runs inside worker containers. Ollama may run natively on Apple Silicon to use hardware acceleration. Bind public-facing development ports to loopback; core and database are internal. Persistent volumes preserve database and model data. Use one database, up to two workers initially and optional local tracing.
+Frontend, host, core, database and workers can run in Docker Compose. The core process binds REST on 8000 and SDK-owned MCP on 8001; CLI-only development runs the MCP listener directly on loopback. Stockfish runs inside worker containers. Ollama may run natively on Apple Silicon to use hardware acceleration. Bind public-facing development ports to loopback; core and database are internal. Persistent volumes preserve database and model data. Use one database, one ingestion worker and up to two analysis workers initially and optional local tracing.
 
 ## 15. Capacity and performance assumptions
 
@@ -330,7 +353,7 @@ Frontend, host, core, database and workers can run in Docker Compose. Stockfish 
 | Games per initial import | 50 |
 | Average game length | 80 half-moves |
 | Positions before deduplication | 4,000 |
-| Parallel workers | 2 |
+| Parallel analysis workers | 2 |
 | Engine processes | 1 per worker |
 
 Approximate ideal runtime in seconds = games × half-moves × average position time ÷ workers. For 50 games, 80 plies, 0.5 seconds and 2 workers, this is 1,000 seconds (~16.7 minutes) for one evaluation per position only. Actual work requires multiple evaluations and deeper passes, and depends on CPU contention, hardware and cache hits.
@@ -364,7 +387,7 @@ Use strict input schemas, parameterized SQL, server-side resource checks, truste
 | ADR | Proposed decision |
 |---|---|
 | ADR-001 | Modular core rather than premature microservices |
-| ADR-002 | TypeScript host, Python chess intelligence |
+| ADR-002 | TypeScript end to end; native Stockfish via UCI |
 | ADR-003 | Streamable HTTP for integrated MCP |
 | ADR-004 | PostgreSQL and pgvector |
 | ADR-005 | PostgreSQL-backed persistent queue |
@@ -393,7 +416,7 @@ Choices are proposals, not measured performance or production commitments. Exact
 
 ## 20. Low-level design follow-up
 
-See [ChessMentor LLD](ChessMentor_LLD.md) for module layout, database contracts, MCP tools, interfaces, orchestration, worker leasing, motif analysis, RAG and validation details. The first vertical slice is a custom TypeScript MCP client retrieving completed Lichess games through a Python MCP server. No LLM is needed to prove this slice.
+See [ChessMentor LLD](ChessMentor_LLD.md) for module layout, database contracts, MCP tools, interfaces, orchestration, worker leasing, motif analysis, RAG and validation details. The first vertical slice is a custom TypeScript MCP client retrieving completed Lichess games through a TypeScript MCP server. No LLM is needed to prove this slice.
 
 ### References
 
@@ -402,6 +425,7 @@ See [ChessMentor LLD](ChessMentor_LLD.md) for module layout, database contracts,
 - [Lichess fair play](https://lichess.org/page/fair-play)
 - [Lichess open database](https://database.lichess.org/)
 - [Stockfish](https://stockfishchess.org/about/)
-- [MCP TypeScript client SDK](https://ts.sdk.modelcontextprotocol.io/client)
-- [MCP Python SDK ASGI integration](https://py.sdk.modelcontextprotocol.io/run/asgi/)
+- [Official MCP TypeScript SDK (client and server)](https://github.com/modelcontextprotocol/typescript-sdk)
+- [Drizzle migrations](https://orm.drizzle.team/docs/kit-overview)
+- [chess.js](https://jhlywa.github.io/chess.js/)
 - [PostgreSQL SELECT locking clause](https://www.postgresql.org/docs/current/sql-select.html)

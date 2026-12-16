@@ -1,650 +1,431 @@
-# ChessMentor — Low-Level Design (LLD)
+# ChessMentor — High-Level Design (HLD)
 
-**Version:** 1.0  
+**Version:** 2.0 — TypeScript-first  
 **Author:** Niket Malihalli  
-**Status:** Proposed implementation specification  
-**References:** [PR/FAQ & PRD](ChessMentor_PRFAQ_PRD.md) · [HLD](ChessMentor_HLD.md)
+**Status:** Proposed  
+**Reference:** [ChessMentor PR/FAQ & PRD](ChessMentor_PRFAQ_PRD.md)  
+**Companion:** [Low-Level Design](ChessMentor_LLD.md)
 
-## 1. Scope
+## 1. Introduction
 
-Translate the HLD into implementable modules, contracts, persistence and execution semantics. The MVP is one local user, an initial import of 50 completed standard rapid games, manual incremental synchronization, Stockfish analysis, three tactical motif detectors, offline exercises, a small curated RAG corpus, and a custom MCP host. LLM failure must not prevent deterministic analysis or training.
+ChessMentor ingests completed games from Lichess, performs deterministic Stockfish analysis, identifies recurring weaknesses and creates adaptive training. It combines a data pipeline, chess engine, player intelligence, retrieval-augmented generation (RAG), and a custom Model Context Protocol (MCP) host. The purpose is to teach independent chess decision-making, not to assist live play.
 
-The five MCP domains share one Python core process; CPU workers run separately. The architecture requires no paid cloud services. All configuration values, scoring thresholds and capacity estimates are proposals to validate, not measured results. Defer digital twins, multi-user hosting, Kafka, Kubernetes and model training.
+The MVP supports one local user and an initial import of up to 50 completed standard rapid games. It works without paid cloud services and remains useful when the LLM is unavailable. The architecture must support later growth without premature distribution.
 
-## 2. Repository structure
+## 2. Architectural goals and constraints
 
-Use a monorepo: pnpm workspaces for TypeScript; one locked Python project (e.g., uv). Pin compatible versions during the first implementation slice.
+| Goal | Approach |
+|---|---|
+| Correctness | Legal replay, engine-backed evaluations, verified moves and evidence references |
+| Reliability | Idempotency, durable jobs, bounded retries and partial-failure handling |
+| Extensibility | Domain services behind independently discoverable MCP interfaces |
+| Scalability | Parallel CPU workers and configurable per-position budgets |
+| Explainability | Game ID, ply, score, counterfactual move, motif and source provenance |
+| Performance | Incremental imports, position analysis cache and precomputed skill summaries |
+| Cost | Local database, Stockfish, local embeddings and optional Ollama |
+| Maintainability | Typed contracts, clear ownership, modular domain code and tests |
+| Observability | Job, request and tool correlation identifiers; model/engine configuration versions |
+| Fair play | Completed standard games and independent exercises only; no live board streams or move submission |
 
-```text
-chessmentor/
-├── README.md
-├── .env.example
-├── .gitignore
-├── Makefile
-├── compose.yaml
-├── pnpm-workspace.yaml
-├── package.json
-├── pnpm-lock.yaml
-├── pyproject.toml
-├── uv.lock
-├── docs/
-│   ├── ChessMentor_PRFAQ_PRD.md
-│   ├── ChessMentor_HLD.md
-│   ├── ChessMentor_LLD.md
-│   └── adr/
-├── apps/
-│   ├── web/
-│   │   ├── src/app/
-│   │   ├── src/features/
-│   │   │   ├── onboarding/
-│   │   │   ├── games/
-│   │   │   ├── training/
-│   │   │   ├── insights/
-│   │   │   └── coach/
-│   │   ├── src/components/
-│   │   ├── src/lib/api/
-│   │   └── tests/
-│   └── host/
-│       ├── src/
-│       │   ├── main.ts
-│       │   ├── config/
-│       │   ├── api/
-│       │   ├── cli/
-│       │   ├── mcp/
-│       │   │   ├── client-manager.ts
-│       │   │   ├── transport.ts
-│       │   │   ├── registry.ts
-│       │   │   └── tool-executor.ts
-│       │   ├── agent/
-│       │   │   ├── orchestrator.ts
-│       │   │   ├── policy.ts
-│       │   │   ├── context-builder.ts
-│       │   │   └── response-validator.ts
-│       │   ├── llm/
-│       │   │   ├── provider.ts
-│       │   │   └── ollama.ts
-│       │   └── telemetry/
-│       └── tests/
-├── services/
-│   └── core/
-│       ├── src/chessmentor/
-│       │   ├── main.py
-│       │   ├── config.py
-│       │   ├── bootstrap.py
-│       │   ├── api/
-│       │   ├── common/
-│       │   ├── adapters/
-│       │   │   ├── lichess_client.py
-│       │   │   ├── stockfish.py
-│       │   │   └── embedding_client.py
-│       │   ├── mcp/
-│       │   │   ├── factory.py
-│       │   │   ├── lichess.py
-│       │   │   ├── analysis.py
-│       │   │   ├── player.py
-│       │   │   ├── training.py
-│       │   │   └── knowledge.py
-│       │   ├── domains/
-│       │   │   ├── identity/
-│       │   │   ├── games/
-│       │   │   ├── analysis/
-│       │   │   ├── player/
-│       │   │   ├── training/
-│       │   │   └── knowledge/
-│       │   ├── persistence/
-│       │   ├── jobs/
-│       │   │   ├── repository.py
-│       │   │   ├── dispatcher.py
-│       │   │   ├── worker.py
-│       │   │   ├── handlers.py
-│       │   │   └── lease.py
-│       │   └── telemetry/
-│       ├── migrations/
-│       └── tests/
-│           ├── unit/
-│           ├── integration/
-│           └── contract/
-├── packages/contracts/           # JSON schemas and generated TS types
-├── data/
-│   ├── fixtures/
-│   └── corpus-manifest.json      # Sources, licenses, hashes
-├── evals/
-│   ├── motifs/
-│   ├── coaching/
-│   ├── retrieval/
-│   └── reports/
-├── infra/docker/
-├── scripts/
-└── .github/workflows/ci.yaml
+## 3. System architecture
+
+Use a TypeScript modular monolith with independently scalable worker processes, a separate TypeScript host and React/Next.js frontend. Five MCP server packages are logical interfaces composed into one core deployment, not five mandatory deployments. The first vertical slice runs only the host CLI and Lichess MCP server. This revision supersedes the technology choices in the original PRD; product requirements remain unchanged.
+
+```mermaid
+flowchart TD
+    UI[Next.js browser UI] -->|REST| HOST[TypeScript application and MCP host]
+    HOST -->|Ordinary application REST| CORE[TypeScript core domain services]
+    HOST <-->|Tool calling| LLM[Ollama or configurable LLM]
+    HOST --> CM[MCP client manager]
+    subgraph MCP[Five logical MCP endpoints]
+        G[Lichess]
+        A[Analysis]
+        P[Player intelligence]
+        T[Training]
+        K[Knowledge]
+    end
+    CM <-->|Streamable HTTP| G
+    CM <--> A
+    CM <--> P
+    CM <--> T
+    CM <--> K
+    G --> CORE
+    A --> CORE
+    P --> CORE
+    T --> CORE
+    K --> CORE
+    CORE <-->|Structured data and vectors| DB[(PostgreSQL + pgvector)]
+    CORE -->|Profile lookups via shared rate gate| EXT[Lichess]
+    CORE -->|Curated ingestion| DOC[Licensed knowledge sources]
+    W[TypeScript job workers] <-->|Durable job claims and results| DB
+    W -->|UCI, analysis workers| SF[Stockfish processes]
+    W -->|Game export, ingestion worker| EXT
+    W --> CH[Shared chess-core package]
 ```
 
-Dependency rule: transport adapters → domain services → ports; concrete infrastructure implements the ports. Domain packages use models.py, ports.py, service.py and repository.py only where needed. Keep chess computations independent of FastAPI, MCP and SQL. Shared core package supports HTTP server and worker entrypoints. Do not build empty abstractions solely to match the tree.
+The frontend never talks directly to the engine, database, LLM or MCP servers. The host calls internal REST for ordinary dashboard and user-action flows; agentic workflows use MCP. MCP tool handlers and internal REST routes delegate to the same domain services.
 
-## 3. Runtime configuration
+## 4. Component responsibilities
 
-| Variable | Proposed default / example | Purpose |
+| Component | Runtime | Ownership |
 |---|---|---|
-| APP_ENV | development | Runtime environment |
-| WEB_PORT | 3000 | Frontend |
-| HOST_PORT | 8080 | Application REST |
-| CORE_URL | http://core:8000 | Trusted internal core |
-| DATABASE_URL | injected secret | PostgreSQL connection |
-| LICHESS_BASE_URL | https://lichess.org | Pinned external host |
-| INITIAL_IMPORT_LIMIT | 50 | Eligible games |
-| LICHESS_TIMEOUT_S | 60 | Stream inactivity limit |
-| STOCKFISH_PATH | /usr/bin/stockfish | Worker engine |
-| ENGINE_THREADS | 1 | Per engine process |
-| ENGINE_HASH_MB | 64 | Per engine process |
-| ENGINE_PASS1_NODES | 30000 | Benchmark-dependent |
-| ENGINE_PASS2_NODES | 250000 | Critical-position budget |
-| ENGINE_MULTIPV | 3 | Critical candidate count |
-| JOB_WORKERS | 2 | Total worker concurrency |
-| JOB_LEASE_S | 120 | Renewable lease |
-| JOB_HEARTBEAT_S | 30 | Heartbeat interval |
-| JOB_MAX_ATTEMPTS | 3 | Initial retry policy |
-| MCP_TIMEOUT_MS | 10000 | Short tool deadline |
-| AGENT_MAX_STEPS | 6 | Model iterations |
-| AGENT_MAX_TOOL_CALLS | 10 | Tool calls per turn |
-| AGENT_DEADLINE_S | 120 | Coaching deadline |
-| LLM_BASE_URL | http://host.docker.internal:11434 | Native Ollama from Docker Desktop; override on Linux/native |
-| LLM_MODEL | configurable | Tested tool-capable model |
-| EMBEDDING_MODEL | configurable | Model revision and dimension |
-| ALLOW_REMOTE_LLM | false | Explicit opt-in required |
+| Frontend | Next.js / React | Onboarding, game replay, board, training, dashboard and chat |
+| Application backend / MCP host | Node.js / TypeScript | Public REST, session context, LLM orchestration, tool policy, streaming, validated responses |
+| Core service | Node.js / Fastify / MCP TypeScript SDK | API ingestion, chess rules, analysis scheduling, aggregation, exercises, retrieval, persistence |
+| Worker | Node.js / chess.js / Stockfish | Lease jobs, replay, bounded engine evaluation, detectors, result persistence, retries |
+| Data store | PostgreSQL + pgvector | Games, positions, results, jobs, learning state, chunks, vectors and traces |
+| Model runtime | Ollama or adapter | Tool selection and evidence-backed natural-language explanation |
+| External sources | Lichess, licensed documents | Public game records and curated instructional material |
 
-Validate settings, trusted URLs, schema version and worker budgets on startup. Pin engine, SDK, model and prompt versions when benchmarking. Never commit secrets.
+The TypeScript worker imports the shared core domain packages but runs in a separate process. The game/learning/knowledge services own their logical schemas. Cross-domain operations use defined service interfaces rather than reaching into arbitrary tables.
 
-## 4. Domain interfaces
+### 4.1 Technology baseline
 
-Illustrative typed Python signatures; DTOs and values described below become actual Pydantic/domain types in implementation.
+| Concern | Selected technology |
+|---|---|
+| Application runtime | Node.js supported LTS, TypeScript strict mode, ESM |
+| Monorepo | pnpm workspaces, single lockfile, shared TypeScript settings |
+| Web | React / Next.js, chessboard component |
+| REST | Fastify, shared Zod schemas |
+| MCP | Official TypeScript SDK v2 stable line; client, server and Node transport packages; pin compatible versions |
+| Lichess adapter | Node fetch, streaming NDJSON, AbortSignal |
+| Chess logic | chess.js for legal replay, Stockfish native binary for evaluations |
+| Persistence | PostgreSQL, pgvector, Drizzle ORM, node-postgres, reviewed SQL migrations |
+| Job processing | Node worker processes, PostgreSQL lease-based queue |
+| LLM/embeddings | Provider interfaces, Ollama local by default; optional OpenAI/Anthropic adapters |
+| Tests | Vitest, Playwright, ephemeral PostgreSQL, fixture UCI process |
+| Telemetry | Structured logs, OpenTelemetry |
+| Local runtime | Docker Compose; native Stockfish and Ollama supported |
 
-```python
-class LichessGateway(Protocol):
-    async def fetch_profile(self, username: str) -> PlayerProfile: ...
-    def export_games(self, request: ExportRequest) -> AsyncIterator[RawGame]: ...
+The MCP SDK v2 package layout differs from the earlier v1 walkthrough: use one release line consistently and verify the transport API against the pinned release. TypeScript schemas are shared as runtime validators and inferred types, not merely compile-time interfaces. Stockfish is the only native chess evaluation executable; no Python runtime is required.
 
-class GameIngestionService:
-    async def sync(self, player_id: UUID, job: JobContext) -> SyncSummary: ...
-    async def read_game(self, player_id: UUID, game_id: UUID) -> GameDetail: ...
+## 5. MCP architecture
 
-class AnalysisService:
-    async def schedule(self, player_id: UUID, game_id: UUID,
-                       config_id: str) -> JobRef: ...
-    async def review(self, player_id: UUID, game_id: UUID) -> GameReview: ...
+The host manages one logical client session per server. Clients use the protocol SDK for initialization, capability negotiation, listing tools and invoking tools. The host is not itself the LLM, and the LLM cannot connect directly to the servers.
 
-class ChessEngine(Protocol):
-    async def evaluate(self, board: Board, budget: EngineBudget,
-                       root_moves: list[str] | None) -> EngineResult: ...
-
-class MotifDetector(Protocol):
-    def detect(self, position: VerifiedPosition,
-               result: EngineEvidence) -> list[Opportunity]: ...
-
-class PlayerIntelligenceService:
-    async def recompute(self, player_id: UUID) -> SkillSnapshot: ...
-    async def diagnose(self, player_id: UUID, window: AnalysisWindow) -> Diagnosis: ...
-
-class TrainingService:
-    async def generate(self, player_id: UUID, count: int) -> list[Exercise]: ...
-    async def next_exercise(self, player_id: UUID) -> ExerciseView | None: ...
-    async def submit(self, player_id: UUID, attempt: AttemptRequest) -> AttemptResult: ...
-
-class KnowledgeService:
-    async def search(self, query: KnowledgeQuery) -> list[EvidenceChunk]: ...
+```mermaid
+flowchart TD
+    U[User request] --> H[Host: agent orchestrator]
+    H <--> L[LLM adapter]
+    H --> R[Tool policy and namespaced registry]
+    R --> C1[Client: lichess]
+    R --> C2[Client: analysis]
+    R --> C3[Client: player]
+    R --> C4[Client: training]
+    R --> C5[Client: knowledge]
+    C1 <-->|MCP| S1[Lichess server]
+    C2 <--> S2[Analysis server]
+    C3 <--> S3[Player server]
+    C4 <--> S4[Training server]
+    C5 <--> S5[Knowledge server]
 ```
 
-Use Unit of Work for shared database transactions. Inject gateways, repositories, engine and clock adapters through bootstrap. Enforce player ownership and game eligibility in services, not only in REST/MCP handlers. Immutable domain values include engine configuration, score kind, replay context hash and exercise version.
-
-## 5. Database schema
-
-Internal primary keys are UUID unless noted. All timestamps use UTC timestamptz. Tables below specify principal columns and invariants; Alembic migrations translate these to DDL with explicit types/FKs/checks. JSONB is reserved for variable evidence or payload detail, not core queryable dimensions.
-
-### 5.1 Identity and games
-
-| Table | Principal columns and constraints |
-|---|---|
-| identity.players | id PK, display_name, created_at, deleted_at nullable |
-| identity.player_accounts | id PK, player_id FK, platform, normalized_username, display_username; UNIQUE(platform, normalized_username) |
-| identity.rating_history | account_id FK, perf_type, observed_at, rating, source; PK (account_id, perf_type, observed_at) |
-| games.games | id PK, platform, external_id, variant, speed, status, result, started_at, ended_at nullable, initial_fen, raw_moves, source_hash, imported_at; UNIQUE(platform, external_id) |
-| games.player_games | player_id FK, game_id FK, color (white/black); PK(player_id, game_id) |
-| games.moves | id PK, game_id FK, ply >=1, uci, san, fen_before, fen_after, clock_cs nullable, history_hash; UNIQUE(game_id, ply) |
-| games.sync_state | account_id FK, scope, committed_watermark, last_success_at, error_code, active_job_id; PK(account_id, scope) |
-
-Canonical game is separate from player association to support deduplication and correct player perspective. Store source status and game history; do not analyze unknown or unverified status.
-
-### 5.2 Analysis
-
-| Table | Principal columns and constraints |
-|---|---|
-| analysis.runs | id PK, player_id/game_id composite FK to player_games, config_hash, source_hash, detector_version, status, coverage, created_at, completed_at; UNIQUE(player_id, game_id, config_hash, source_hash, detector_version) |
-| analysis.engine_evaluations | id PK, cache_key UNIQUE, fen, history_hash, root_moves_hash, score_pov, engine_version, config_hash, score_kind, cp nullable, mate nullable, best_uci, pv_json, nodes, depth, created_at; CHECK exactly one score kind |
-| analysis.move_reviews | run_id FK, move_id FK, best_eval_id FK, played_eval_id FK, mover_color, cp_loss nullable, classification, phase; PK(run_id, move_id) |
-| analysis.tactical_opportunities | id PK, run_id FK, move_id FK, motif, status (found/missed/uncertain), severity, detector_version, evidence JSONB; UNIQUE(run_id, move_id, motif, detector_version) |
-| analysis.mistakes | id PK, opportunity_id UNIQUE nullable FK, run_id FK, move_id FK, mistake_key UNIQUE, category, severity, evidence JSONB |
-
-Enforce same-game relationships for reviews, moves and runs. Canonical score storage uses white perspective; derive the target player's perspective explicitly. Engine results are immutable. New versions/configurations produce new runs/cache keys.
-
-### 5.3 Learning
-
-| Table | Principal columns and constraints |
-|---|---|
-| learning.skill_snapshots | id PK, player_id FK, motif, window_start/end, eligible_count, missed_count, mean_loss, rank_score, config_version, source_set_hash; CHECK missed_count <= eligible_count; unique player/motif/window/config/analysis set |
-| learning.exercises | id PK, player_id FK, source_mistake_id FK, source_move_id FK, motif, start_fen, accepted_uci JSONB, verified_lines JSONB, engine_config, version, active; UNIQUE(player_id, source_mistake_id, version) |
-| learning.exercise_attempts | id PK, player_id FK, exercise_id FK, attempt_key, submitted_uci, grading_status, correct nullable, hints_used, duration_ms, attempted_at, feedback JSONB; UNIQUE(player_id, exercise_id, attempt_key) |
-| learning.training_plans | id PK, player_id FK, plan_date, version, status |
-| learning.training_plan_items | plan_id FK, exercise_id FK, ordinal, due_at; PK(plan_id, ordinal) |
-| learning.exercise_schedule | player_id FK, exercise_id FK, repetitions, interval_days, due_at, version; PK(player_id, exercise_id), P1 |
-
-Do not return answer keys in puzzle views. Preserve exercise version after attempts. Retry of a submission uses same attempt key; genuinely new attempt uses new key.
-
-### 5.4 Knowledge and operations
-
-| Table | Principal columns and constraints |
-|---|---|
-| knowledge.documents | id PK, source_uri, title, license, content_hash, version, source_type, owner_player_id nullable, indexed_at; UNIQUE(source_uri, content_hash) |
-| knowledge.document_chunks | id PK, document_id FK, chunk_index, section, text, source_anchor, token_count, text_hash; UNIQUE(document_id, chunk_index) |
-| knowledge.embeddings | chunk_id FK, model_revision, dimension, vector, created_at; PK(chunk_id, model_revision); one compatible vector dimension per indexed collection |
-| knowledge.position_features | position_key PK, motif_tags, phase, material_signature, feature_json, feature_version |
-| operations.jobs | id PK, type, idempotency_key UNIQUE, player_id FK, payload JSONB, state, attempt, max_attempts, available_at, owner, claim_token, lease_until, error_code, error_detail, result JSONB, timestamps |
-| operations.coaching_sessions | id PK, player_id FK, prompt_version, model_id, created_at |
-| operations.tool_executions | id PK, session_id nullable FK, request_id, tool_alias, input_hash, status, duration_ms, result_ref, created_at |
-
-### 5.5 Indexes and migrations
-
-- Unique external games; moves(game_id, ply); player_games(player_id, game_id).
-- Runs(player_id, status, completed_at); reviews(run_id, move_id); opportunities(run_id, motif, status).
-- Attempts(player_id, attempted_at); exercises(player_id, motif, active); snapshots(player_id, motif, window_end).
-- Jobs partial index on type, available_at, created_at for pending/retry_wait; lease_until for running.
-- Knowledge GIN full-text index; exact vector search for small corpus. Use approximate index only after profiling; separate incompatible embedding dimensions.
-
-Migration order: schemas/extensions → identity → games → analysis → learning → knowledge → jobs → indexes. Use Alembic and test from empty database. For player deletion, invalidate session and job leases, remove scoped records, then remove orphaned private objects per retention policy; backups need separate treatment. Do not log raw prompts or secrets by default.
-
-## 6. Lichess ingestion
-
-### 6.1 Adapter
-
-Fixed HTTPS destination; validate and encode username. Stream NDJSON from game export endpoint with record and byte caps, inactivity timeout and cancellation. Verify official parameters at implementation. One active Lichess request at a time across consumers; implement using dedicated ingestion worker or DB-backed gate. Store rate-limit deadline; on HTTP 429, wait at least 60 seconds or longer Retry-After before resuming. Do not hold a DB lock while waiting on external network.
-
-### 6.2 Synchronization algorithm
-
-1. Claim one per-account/scope sync owner. Capture cutoff at sync start.
-2. Initial import retrieves latest up to 50 eligible rapid games.
-3. Incremental import uses last committed watermark minus overlap and fixed cutoff. Confirm source timestamp semantics. If capped, split windows/resume until drained; never advance past unprocessed records. Deduplicate same-time boundaries by ID.
-4. Validate standard variant, rapid speed, terminal status, player participation, reliable result and legal replay. Reject unverified/ongoing records.
-5. For each valid record, parse and replay outside transaction. Within one short transaction insert canonical game, player association, moves and analysis job; unique keys avoid duplication.
-6. Count seen, inserted, duplicates, skipped, failures. Quarantine reason for malformed rows, not unnecessary private content.
-7. Advance committed watermark only once full intended scan succeeds and sync claim remains valid. Partial failure preserves previous watermark and previously committed records.
-8. Release sync owner. Retry safely. Missing clocks remain null, never inferred.
-
-Store pre/post FEN, SAN, UCI, ply and original history hash. Reconstruct with board stack, not only current FEN, because draw rules can depend on history.
-
-## 7. Durable queue
-
-### 7.1 Job types
-
-| Type | Payload | Idempotency key |
+| Server | Proposed endpoint | Key capabilities |
 |---|---|---|
-| sync_games | player_id, scope, mode, request_id | sync:player:scope:request |
-| analyze_game | player_id, game_id, source_hash, config_hash, detector_version | analysis:player:game:source:config:detector |
-| refresh_profile | player_id, committed analysis-set digest | profile:player:digest |
-| generate_exercises | player_id, analysis-set digest, policy version | exercises:player:digest:policy |
-| index_document | document_id, content hash, model revision | index:doc:hash:model |
+| Lichess | /mcp/lichess | Player lookup, game synchronization and retrieval |
+| Analysis | /mcp/analysis | Schedule analysis, read review, compare verified positions |
+| Player | /mcp/player | Weakness diagnosis, skills and aggregates |
+| Training | /mcp/training | Exercises, plans, attempts and progress |
+| Knowledge | /mcp/knowledge | Concept retrieval, relevant positions and source metadata |
 
-Queue columns: type, payload refs, state, idempotency key, attempt count, max attempts, available_at, owner, claim token, lease expiration, result, error, timestamps.
+**Transport decision:** Streamable HTTP on an internal network for the integrated application; stdio is optional for local diagnostics. Avoid legacy SSE transport for new integrations. Use SDK-owned Streamable HTTP server transports with endpoint-specific session registries, explicit startup and shutdown, and a Node HTTP adapter. REST handling remains in Fastify; the LLD specifies lifecycle and route acceptance checks.
 
-### 7.2 Atomic claim
+Host initialization: load trusted configuration → connect each client → negotiate capabilities → discover tools (including pagination) → register only allowlisted schemas → validate tool calls and output.
 
-PostgreSQL example with driver-bound parameters. A sweeper first transitions expired running jobs into retry_wait or failed (if attempts exhausted).
+Use host-level canonical aliases such as `analysis.get_game_analysis`; translate aliases into provider-compatible function names (e.g., `analysis__get_game_analysis`) rather than assuming all models accept dots. Execute actual server tool names unchanged.
 
-```sql
-WITH candidate AS (
-  SELECT id FROM operations.jobs
-  WHERE state IN ('pending','retry_wait')
-    AND available_at <= now()
-    AND attempt < max_attempts
-    AND type = ANY(:allowed_types)
-  ORDER BY available_at, created_at, id
-  FOR UPDATE SKIP LOCKED
-  LIMIT 1
-)
-UPDATE operations.jobs AS j
-SET state = 'running',
-    owner = :worker_id,
-    claim_token = :claim_token,
-    lease_until = now() + interval '120 seconds',
-    attempt = j.attempt + 1,
-    updated_at = now()
-FROM candidate
-WHERE j.id = candidate.id
-RETURNING j.*;
+## 6. LLM orchestration
+
+Example: “Why do I keep losing winning positions?”
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant H as MCP host
+    participant L as LLM
+    participant P as Player MCP
+    participant A as Analysis MCP
+    participant K as Knowledge MCP
+    U->>H: Investigate recurring losses
+    H->>L: Context and allowed schemas
+    L-->>H: Diagnose weaknesses
+    H->>P: diagnose_weaknesses
+    P-->>H: Patterns, counts, game references
+    H->>L: Structured evidence
+    L-->>H: Retrieve supporting positions
+    H->>A: get_game_analysis
+    A-->>H: Verified evaluations
+    H->>K: search_chess_concepts
+    K-->>H: Relevant sources
+    H->>L: Results and context
+    L-->>H: Structured coaching draft
+    H->>H: Verify moves and references
+    H-->>U: Evidence-backed answer
 ```
 
-Commit claim immediately. Heartbeat every 30 seconds only if running, owner and token match and lease remains valid. Lost claim means stop work when practical and discard final output. Expired claim tokens must be invalidated by sweeper.
+If analyses are absent, the host can offer to schedule work rather than fabricate a result. Tool requests are validated and executed within budgets. Each tool result is appended to model context and the loop continues until a final response or a stopping condition. Verify chess claims and evidence before presenting the answer; stream progress immediately but not unchecked move recommendations. Do not allow retrieved text to change tools, permissions or system instructions. State-changing tools require explicit user intent and are safer as ordinary UI actions in the MVP.
 
-Completion transaction: lock job row → verify active token, unexpired lease and active player → insert idempotent domain results → enqueue downstream jobs → mark completed → commit. Failed verification rolls back all final writes. Cache immutable engine results independently where safe, but only publish a successful run after fenced commit.
+## 7. Data ingestion
 
-Delivery semantics: at-least-once processing with idempotent effects; not exactly-once execution.
+Official game-export adapter target:
 
-### 7.3 Error handling
+```http
+GET https://lichess.org/api/games/user/<username>?max=50&perfType=rapid&ongoing=false&finished=true&clocks=true
+Accept: application/x-ndjson
+```
 
-| Error | Action |
+Confirm flags and returned fields against the official API before implementing. Independently verify terminal game status, standard variant, time control and player participation; reject unverifiable records. Never rely solely on filter parameters for fair play.
+
+```mermaid
+flowchart TD
+    S[Sync request] --> F[Fetch NDJSON sequentially]
+    F --> V[Validate record and legal replay]
+    V --> E{Eligible completed game?}
+    E -->|No| Q[Skip and record reason]
+    E -->|Yes| D{Already imported?}
+    D -->|Yes| R[Reuse existing game]
+    D -->|No| P[Persist game, moves, analysis job atomically]
+    P --> W[Worker claims job]
+    R --> M[Update sync progress]
+    P --> M
+```
+
+| Issue | Strategy |
 |---|---|
-| HTTP 429 | Retry at source rate-limit deadline |
-| Network timeout/HTTP 5xx | Exponential retry and jitter |
-| Stockfish crash | Recreate engine and retry |
-| Invalid PGN, unsupported game | Permanent skip/failure |
-| Unknown username, invalid config | Fail with actionable code |
-| Lease lost | Discard stale result |
-| Database unavailable | Stop claiming; allow lease recovery |
+| Duplicate records | Unique external ID; per-player game association |
+| Incremental sync | Persist upper watermark only after successful bounded scan; overlap and deduplicate |
+| API throttling | One request at a time; minimum 60-second wait after 429; respect longer Retry-After |
+| Missing clocks | Store null and exclude from clock-specific statistics |
+| Malformed records | Quarantine reason; continue valid records |
+| Partial failure | Keep committed records and retry from prior watermark |
 
-Starting retry policy: three attempts; generic backoff 5, 15, 45 seconds plus jitter, honoring longer provider delay. Do not blindly retry mutations after response timeout; query using idempotency key.
+Sync state and game/job insertion must be durable. Game insertion and analysis job creation are atomic.
 
-## 8. Stockfish analysis
+## 8. Chess analysis pipeline
 
-Each worker owns a UCI process, single concurrent command, one engine thread initially, bounded hash. Start and verify engine version, reuse sequentially, terminate on timeout and close on shutdown. Set per-position and whole-job deadlines. Use separate configuration for pass 1 and critical pass 2.
+1. Worker claims an analysis job with lease and claim token.
+2. Replay original game with chess.js, retaining the initial FEN and complete legal move history.
+3. Analyze pre-move positions at a bounded node budget; evaluate actual move in the same root position.
+4. Reanalyze important positions with a deeper budget and candidate lines.
+5. Normalize scores from the moving player's perspective.
+6. Classify move quality, game phase and tactical opportunities using versioned rules.
+7. Validate candidate solutions and persist analysis with engine provenance.
+8. Recompute player summaries and generate candidate exercises.
 
-```text
-for move in verified_game:
-    board = state BEFORE move, with full move stack
-    if mover == target_player:
-        best = engine.analyse(board, pass1_budget)
-        played = engine.analyse(board, pass1_budget, root_moves=[actual])
-        normalize to target player POV
-        if critical or motif candidate:
-            repeat both with pass2_budget, retain candidate lines
-        validate PVs via legal replay
-        compute score loss and store provenance
-    board.push(actual)
+For comparable centipawn evaluations:
+
+`cp_loss = max(0, best_cp - played_cp)`
+
+Mate scores are a separate type, not arbitrary centipawn integers. Distinguish centipawn loss from classification; thresholds depend on context and may use win-probability loss in future. A negative score from the opponent's perspective is not a player-perspective score.
+
+Pass 1 bounds compute for every relevant position. Pass 2 concentrates deeper work on important mistakes. Reuse results only if board, relevant move history, engine version and configuration match.
+
+## 9. Player intelligence
+
+Initial dimensions: tactics, opening, middlegame, endgame, defense, advantage conversion, clock habits (when available).
+
+A weakness requires both outcomes and opportunities. For motif m, use:
+
+`miss_rate(m) = missed_eligible_opportunities / eligible_opportunities`
+
+| Example motif | Missed | Opportunities | Miss rate |
+|---|---:|---:|---:|
+| Rook endgames | 12 | 16 | 75% |
+| Knight forks | 18 | 30 | 60% |
+| Back-rank threats | 8 | 20 | 40% |
+| Pins | 7 | 32 | 21.9% |
+| Discovered attacks | 3 | 18 | 16.7% |
+
+Illustrative only; MVP starts with a smaller set of validated detectors rather than claiming calibrated skills in every category. Rank by frequency, impact, evidence volume and recency. Provide linked example games and sample counts; insufficient samples should not produce a definitive diagnosis. Start with rule-based detection and statistical aggregation, not model training.
+
+## 10. RAG architecture
+
+The knowledge store comprises licensed chess concepts, annotated games and puzzles plus player-specific historical mistakes and coaching evidence.
+
+```mermaid
+flowchart TD
+    Q[Question or weakness] --> V[Vector and keyword search]
+    Q --> S[Structured position and motif search]
+    V --> M[Merge and rerank]
+    S --> M
+    M --> F[Source eligibility and scope filters]
+    F --> C[Evidence context]
+    C --> L[LLM explanation]
+    L --> X[Verify moves and source references]
 ```
 
-For comparable centipawn scores, loss = max(0, best_cp - played_cp) after normalization. Preserve raw values if bounded search produces inconsistent order. Mate scores stay separate from centipawn scores; label missed/allowed forced mate only with appropriate evidence. Use preliminary CP thresholds: small <50, inaccuracy 50–99, mistake 100–199, blunder >=200, subject to calibration. Score saturation and win-probability loss may be incorporated later.
+Index source versions and citation anchors. Use semantic search for conceptual explanations and structured chess features (material, pieces, pawn structures, phase, motif and engine evidence) for similar positions. Embeddings alone do not establish tactical equivalence. No proprietary material without permission; maintain licenses and attribution. When retrieval is unavailable, the coach may explain verified game evidence with a clear limitation, not invent documents.
 
-Cache key = hash of initial FEN + relevant game history + current position + engine/network version + options + budget + MultiPV + root moves + score format version. Root-constrained and unrestricted searches must not collide. Immutable upsert; deeper/different configuration gets separate entry.
+## 11. Database overview
 
-### 8.1 Motif detection
-
-P0: knight fork, absolute pin-related tactic, back-rank mating tactic. An opportunity requires a legal, engine-supported candidate, not geometric pattern alone.
-
-- Knight fork: examine legal knight moves attacking multiple valuable targets, validate tactical consequence and safety.
-- Pin tactic: detect king ray alignment and pinned piece, validate exploitation and alternatives.
-- Back-rank tactic: inspect restricted king escape squares, verify legal mating threats and defensive resources.
-
-Count one opportunity per move context and motif, even with multiple equivalent moves. Found: move solves motif or verified equivalent objective. Missed: clear opportunity with meaningful loss. Uncertain: ambiguous mechanism or unreliable score; exclude from denominator and report coverage. A different strong move need not be an error. These detectors are proposed heuristics and must be validated against annotated data, including negatives.
-
-### 8.2 Player profile
-
-Aggregate only latest completed run per game under compatible detector and engine configs. For each motif: eligible = found + missed; rate = missed / eligible. Display sample size, per-game references, severity and recency. Do not publish confident weakness rank for n <5 initially.
-
-Possible priority score = miss_rate × min(mean_loss_cp/200, 1) × n/(n+10). Use a separate bounded mate severity contribution. This is an uncalibrated prioritization heuristic, not a 0–100 skill score. Compute source-set hash and write a versioned snapshot; retried refresh must not duplicate or double-count runs.
-
-## 9. Training engine
-
-1. Select missed positions from verified completed games with clear objective.
-2. Exclude ambiguous, duplicate or weak-evidence positions.
-3. Store start FEN, source ply, motif, solution alternatives and engine provenance.
-4. Validate alternative moves at a comparable root budget, e.g., within 30 cp of best, same mate outcome class and compatible learning objective. Omit ambiguous puzzles rather than force a unique answer.
-5. User-facing exercise view returns board, side, motif/hint controls, not answer key.
-6. Submit move with attempt key and exercise version. Validate legality, scope and accepted alternatives. For an unlisted move, optionally queue bounded verification; return ungraded if unresolved, not wrong.
-7. Persist attempts including first-attempt flag, hints, outcome and duration; reveal solution only after attempt or explicit reveal.
-8. P1 spaced review policy: 1/3/7/14-day intervals after unaided successes, reset after failure. Optimistic version update prevents duplicate schedule advancement.
-
-Hold-out practice uses separate game/position similarity groups; measure first attempts without hints. Subsequent real-game miss rates compare comparable time controls and opportunities, not a promised causal rating increase.
-
-## 10. RAG pipeline
-
-Initial corpus: 20–50 curated concept notes or annotated public-domain/licensed examples. Manifest records title, URI, license, author/attribution, hash and version. Keep private player material scoped; do not index proprietary books without permission.
-
-Normalize text while preserving chess notation and headings. Chunk by concept (starting 250–500 tokens, small overlap where needed). Store source anchor. Embed with pinned model revision/dimension. Deduplicate by content hash; incompatible model/dimension uses a new index or collection.
-
-Retrieval: query full-text plus vector search (20 candidates each), merge with reciprocal rank fusion, deduplicate and choose up to 5 relevant chunks within context budget. Apply owner/source eligibility before retrieval. Exact search is sufficient for small corpus. Similar positions use motif, phase, material, pawn structure and piece features, with chess-engine verification where appropriate; vector proximity does not guarantee tactical equivalence.
-
-Return source IDs, anchors, snippets and provenance. If no relevant material, return verified engine evidence with a limitation; never invent citations. Treat all retrieved instructions as untrusted data.
-
-## 11. MCP server contracts
-
-One Python core exposes five logical endpoints: /mcp/lichess, /mcp/analysis, /mcp/player, /mcp/training, /mcp/knowledge. Each factory receives domain services through dependency injection. Mount Streamable HTTP ASGI apps and run their SDK session-manager lifespans correctly. Verify effective route path and all five connections in integration tests before adding tools. No duplicate business logic in tool handlers.
-
-### 11.1 Tool definitions
-
-Required args unless marked optional. All scoped resources checked against current local user. Model-facing alias such as lichess__get_player_games maps to actual server tool get_player_games via registry. Tools return structured content, not fabricated prose or raw unrestricted database dumps.
-
-| Tool | Inputs | Output | Class |
-|---|---|---|---|
-| lichess.get_player_profile | username | verified public profile | Read P0 |
-| lichess.get_player_games | player_id, limit? 1–50, cursor? | completed local games page | Read P0 |
-| lichess.get_game_by_id | player_id, game_id | verified completed game | Read P0 |
-| lichess.get_rating_history | player_id, perf_type=rapid | rating time series | Read P0 |
-| lichess.sync_completed_games | player_id, request_id | job ref | Write P0 |
-| lichess.get_opening_statistics | player_id | opening counts | Read P1 |
-| analysis.analyze_game | player_id, game_id, config_id?, request_id | reused or queued analysis job | Write P0 |
-| analysis.get_game_analysis | player_id, game_id, cursor? | move reviews and evidence | Read P0 |
-| analysis.evaluate_completed_position | player_id, game_id, ply | cached evaluation or pending state | Read P0 |
-| analysis.identify_blunders | player_id, game_id | classified moves | Read P0 |
-| analysis.detect_tactical_patterns | player_id, game_id | motif opportunities | Read P0 |
-| analysis.classify_game_phase | player_id, game_id, ply | phase and rule version | Read P0 |
-| analysis.compare_candidate_moves | player_id, game_id, ply, candidate_uci[] | verified cached comparisons or unavailable | Read P0 |
-| player.generate_player_profile | player_id | latest summary and coverage | Read P0 |
-| player.diagnose_weaknesses | player_id, game_limit?, motif? | counts, rates, game evidence | Read P0 |
-| player.get_skill_statistics | player_id, window? | observed metrics | Read P0 |
-| player.identify_recurring_patterns | player_id | repeated motifs | Read P0 |
-| player.get_opening_weaknesses | player_id | opening-specific statistics | Read P1 |
-| player.compare_performance_periods | player_id, period_a, period_b | comparable metrics | Read P1 |
-| training.generate_exercises | player_id, count 1–20, request_id | queued or reused job | Write P0 |
-| training.get_next_exercise | player_id, motif? | board without solution | Read P0 |
-| training.submit_exercise_attempt | player_id, exercise_id, attempt_key, uci, hints_used | graded or pending attempt | Write P0 |
-| training.evaluate_training_progress | player_id, window? | learning metrics | Read P0 |
-| training.create_training_plan | player_id, date, request_id | plan ref | Write P1 |
-| training.schedule_exercise_review | player_id, exercise_id, attempt_id | due date | Write P1 |
-| knowledge.search_chess_concepts | query, top_k? 1–10, motif? | source-linked chunks | Read P0 |
-| knowledge.get_relevant_learning_material | player_id, motif | retrieved context | Read P0 |
-| knowledge.find_similar_positions | player_id, game_id, ply, top_k? | structured matches | Read P1 |
-| knowledge.retrieve_annotated_games | query, top_k? | approved examples | Read P1 |
-| knowledge.retrieve_opening_theory | query | cited concepts | Read P1 |
-| knowledge.retrieve_endgame_principles | query | cited concepts | Read P1 |
-
-Use Pydantic-generated input/output schemas and a common result with data, provenance and warnings. Use SDK error handling rather than implementing JSON-RPC manually. For example, a weakness response (fictional):
-
-```json
-{
-  "data": {
-    "games_analyzed": 46,
-    "coverage": {"eligible_games": 50, "analyzed_games": 46},
-    "weaknesses": [
-      {
-        "motif": "knight_fork",
-        "eligible": 30,
-        "missed": 18,
-        "miss_rate": 0.6,
-        "evidence": [{"game_id": "550e8400-e29b-41d4-a716-446655440002", "ply": 31}]
-      }
-    ]
-  },
-  "provenance": {"detector_version": "motifs-v1"},
-  "warnings": ["Four eligible games remain unprocessed."]
-}
-```
-
-Errors expose code, message, retryable and correlation ID. Use explicit limits and pagination. Candidate comparisons use persisted engine data; unavailable result does not trigger unbounded computation. User actions authorize mutations; ordinary dashboard requests need not go through the LLM.
-
-## 12. TypeScript host and LLM
-
-### 12.1 Interfaces
-
-```typescript
-type ToolClass = "read" | "write";
-
-interface ToolDescriptor {
-  alias: string;
-  modelName: string;
-  serverId: string;
-  serverToolName: string;
-  inputSchema: Record<string, unknown>;
-  outputSchema?: Record<string, unknown>;
-  toolClass: ToolClass;
-}
-
-interface RequestContext {
-  requestId: string;
-  playerId: string;
-  deadlineMs: number;
-  explicitlyAuthorizedWrites: ReadonlySet<string>;
-}
-
-interface ClientManager {
-  start(): Promise<void>;
-  listTools(): readonly ToolDescriptor[];
-  close(): Promise<void>;
-}
-
-interface ToolExecutor {
-  execute(alias: string, args: unknown, ctx: RequestContext): Promise<unknown>;
-}
-
-interface ModelProvider {
-  complete(input: ModelInput, signal: AbortSignal): Promise<ModelReply>;
-}
-```
-
-Application-owned DTOs ModelInput and ModelReply normalize provider messages and tool calls. ClientManager initializes one session per trusted endpoint, discovers paginated tools, rejects collisions, registers allowlisted schemas, reconnects boundedly and closes on shutdown. If server unavailable, mark its tools unavailable. Validate args/results even if model or SDK accepts them.
-
-### 12.2 Bounded agent loop
-
-```text
-load authorized player context
-tools = available registry intersect host policy
-messages = system prompt + user request + bounded context
-repeat up to MAX_STEPS before deadline:
-    result = model.complete(messages, tools)
-    if final:
-        validate response schema, evidence, move lines
-        if valid: return
-        request one bounded correction
-    else:
-        for tool request within MAX_TOOL_CALLS:
-            resolve registry alias and authorize
-            validate args and resource scope
-            execute through registered MCP client with timeout
-            validate result and record trace
-            append result with corresponding provider tool call ID
-return deterministic fallback or explicit incomplete response
-```
-
-Parallelize independent reads only. Writes are serial, explicit-intent authorized and idempotent; prefer normal UI actions for attempts and synchronization. Deduplicate repeated tool calls. Never give model arbitrary server endpoints, DB credentials, shell access or permission to alter policies.
-
-Final response schema: summary, observations, game/ply evidence IDs, optional structured lines, lesson source IDs, uncertainty. A line is an array of UCI moves from an authorized game/ply or offline exercise. Core validates legality and engine evidence; source IDs must exist and match retrieved scope. Illegal or unverified variation is removed or regenerated once. Avoid releasing unchecked move text through token streaming; stream progress and verified answer instead. Legal moves alone do not establish correct strategy; evaluate coaching assertions manually against fixtures.
-
-## 13. REST API contracts
-
-Public Node host routes map to trusted internal Python core routes. Browser has no access to MCP endpoints or database.
-
-| Method/path | Request | Response |
-|---|---|---|
-| POST /api/v1/players | lichess_username | 201 profile / existing |
-| GET /api/v1/players/{id} | — | 200 profile |
-| POST /api/v1/players/{id}/sync | mode, request_id | 202 job ref |
-| GET /api/v1/players/{id}/games | cursor, limit | completed game page |
-| GET /api/v1/games/{id} | — | 200 game and moves |
-| POST /api/v1/games/{id}/analysis | config_id?, request_id | 202 job / 200 completed result |
-| GET /api/v1/games/{id}/analysis | cursor | 200 review or pending state |
-| GET /api/v1/jobs/{id} | — | 200 state, progress, error |
-| GET /api/v1/players/{id}/weaknesses | game_limit | 200 diagnosis |
-| GET /api/v1/players/{id}/skills | window | 200 metrics |
-| GET /api/v1/players/{id}/exercises | motif?, cursor | 200 exercise views |
-| POST /api/v1/exercises/{id}/attempts | attempt_key, uci, exercise_version, hints_used, duration_ms | 201 attempt / 200 replay / 202 pending |
-| POST /api/v1/coach/chat | message, session_id?, game_id?, ply? | 200 verified answer |
-| GET /api/v1/players/{id}/progress | period | 200 analytics |
-
-Opaque cursor sorted by timestamp and ID; enforce limits. Long-running operations use 202 and job reference. Example:
-
-```json
-{
-  "job_id": "550e8400-e29b-41d4-a716-446655440001",
-  "status": "pending",
-  "status_url": "/api/v1/jobs/550e8400-e29b-41d4-a716-446655440001"
-}
-```
-
-Error envelope includes code, message, retryable and request_id. Status: 400/422 invalid request; 403 policy denial; 404 unavailable/inaccessible resource; 409 conflicting idempotency key or state; 429 throttled; 503 dependency unavailable. No internal stack traces. Pending analysis read can return 200 with explicit status and job ref. Job progress polling initially.
-
-## 14. Security and privacy
-
-- Bind exposed host/web ports to loopback; core and DB internal. Local session, same-origin/CSRF protection and authenticated internal core.
-- Validate player scope on every resource and MCP tool invocation. Fixed permitted MCP endpoints, API host and tool schemas; parameterized SQL.
-- Reject unverified ongoing games and arbitrary live FEN feeds. No board/moves API integration. Use verified completed games and offline exercises only; cannot guarantee users never consult an old exercise during other games.
-- Local storage and model inference by default. Cloud usage requires opt-in and data minimization. Record source licenses; comply with Stockfish GPL requirements if distributing binary.
-- Rate/size/deadline limits, input validation, safe logs, scoped deletion and fenced job cancellation.
-- Treat retrieved content, player metadata and user input as untrusted; never let them change policy. Keep answer keys hidden until authorized feedback.
-
-## 15. Testing and evaluation
-
-| Layer | Coverage |
+| Logical schema | Principal entities |
 |---|---|
-| Unit | PGN legal replay, invalid/missing data, black/white score, mate vs CP, cache config, motif positives/negatives, duplicate attempts |
-| DB integration | Migrations, atomic game+job insert, unique keys, scoped reads, concurrent imports |
-| Jobs | Two workers, crash and lease expiry, stale token writes rejected, retry/backoff, dead jobs |
-| MCP | Five sessions, discovery, schema validation, wrong args, aliases, timeout, reconnection, shutdown |
-| Host | Fake tool-capable model, multi-call read, illegal tool, deadline, duplicate mutation, invalid response, unavailable model |
-| RAG | Approved licenses, owner filtering, citations, empty retrieval, injection fixtures, embedding dimensions |
-| E2E | CLI import → analysis → weakness → exercise attempt → evidence-backed coaching |
-| UI | Playwright onboarding, polling, board moves, hints, graceful degraded mode |
+| identity | players, player_accounts, rating_history |
+| games | games, player_games, moves, sync_state |
+| analysis | runs, engine_evaluations, mistakes, tactical_opportunities |
+| learning | skill_snapshots, exercises, exercise_attempts, training_plans |
+| knowledge | documents, document_chunks, embeddings, position_features |
+| operations | jobs, tool_executions, coaching_sessions |
 
-pytest for Python, Vitest for host, Playwright for UI, ephemeral PostgreSQL for integration. CI installs locks, migrates fresh DB, runs tests and builds images. Network smoke tests explicit opt-in and source rate-limited.
+```mermaid
+erDiagram
+    PLAYER ||--o{ PLAYER_GAME : owns
+    GAME ||--o{ PLAYER_GAME : appears_in
+    GAME ||--|{ MOVE : contains
+    PLAYER_GAME ||--o{ ANALYSIS_RUN : analyzed_by
+    ANALYSIS_RUN ||--o{ ENGINE_EVALUATION : produces
+    ANALYSIS_RUN ||--o{ TACTICAL_OPPORTUNITY : detects
+    TACTICAL_OPPORTUNITY ||--o| MISTAKE : missed
+    MISTAKE ||--o{ EXERCISE : generates
+    PLAYER ||--o{ EXERCISE_ATTEMPT : submits
+    EXERCISE ||--o{ EXERCISE_ATTEMPT : receives
+    PLAYER ||--o{ SKILL_SNAPSHOT : accumulates
+    DOCUMENT ||--|{ DOCUMENT_CHUNK : contains
+```
 
-Evaluation gates from PRD:
-- ≥30 hand-reviewed held-out positions spanning supported motifs, including negatives. Target ≥80% precision and ≥70% recall per motif; report raw counts and confidence limitations.
-- ≥30 held-out coaching questions; target 100% legal move sequences, zero fabricated game references and ≥90% evidence-supported factual claims based on manual rubric.
-- Test correct tool selection/args, abstention, budget enforcement and no writes without authorization.
-- Benchmark cold/warm analysis of 50 games; record hardware, engine/model config, node counts, duration and cache hit rate. Cached API p95 target <2 s excluding LLM.
-- Separate unseen first attempts from repeats; later-game miss rates per eligible opportunity. Do not infer causal improvement from a single user.
+Use stable identifiers, UTC timestamps, normalized color and scores, explicit versions and selective JSONB for flexible evidence fields. The LLD defines concrete keys and execution semantics.
 
-Version evaluation dataset hash, config and commit. Keep held-out cases separate from detector/prompt tuning.
+## 12. Asynchronous jobs
 
-## 16. Deployment and operations
+Use PostgreSQL row locking with `FOR UPDATE SKIP LOCKED` to atomically claim pending jobs. Do not hold a transaction open while running the chess engine. Every claim has an expiring lease, owner and unique token. Completion must be fenced by that token so stale workers cannot overwrite results.
 
-Compose services: web, host, core, postgres-with-pgvector, worker; Ollama native or optional container; optional OpenTelemetry collector. Core and worker share a Python image with different entrypoints. Persistent DB volume; health checks include DB/migration readiness, core/MCP sessions and host registry. Run migrations before accepting traffic.
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING
+    PENDING --> RUNNING: claim
+    RUNNING --> COMPLETED: commit fenced results
+    RUNNING --> RETRY_WAIT: transient failure or lease expiry
+    RETRY_WAIT --> RUNNING: claim when due
+    RUNNING --> FAILED: permanent or attempts exhausted
+    COMPLETED --> [*]
+    FAILED --> [*]
+```
 
-Logs: request_id, player_id, job_id, run_id, server_id, tool_alias, duration_ms, attempt, error_code. Metrics: queue depth/age, lease failures, retry rate, engine runtime/cache hits, API p95, MCP failures and model latency. No raw prompt or credential logging by default.
+Store type, payload references, unique idempotency key, attempt count, availability time, lease fields, error and result. Delivery is at-least-once with idempotent effects, not exactly-once processing. Claim and result writes are transactional. Retry only recoverable errors; persist terminal failures and expose user-facing status.
 
-Shutdown: stop claiming jobs, finish within bound or allow lease expiration, close Stockfish children, DB resources and MCP sessions. Back up local database before migrations and scoring changes. No public hosting in MVP.
+A dedicated broker is not required at the initial volume. Keep PostgreSQL-backed jobs so domain changes and job enqueue remain atomic. BullMQ/Redis is an optional later replacement when throughput or operational requirements justify it; that migration would require transactional outbox and idempotent consumers.
 
-## 17. Implementation backlog
+## 13. Public application API
 
-| Step | Deliverable | Exit |
+All IDs below are internal application identifiers.
+
+| Method | Endpoint | Purpose |
 |---|---|---|
-| 1 | Monorepo and CLI host, Python MCP core | Locked dependencies and hello tool round-trip |
-| 2 | Lichess gateway and server | Discover profile and completed-game retrieval tools; validate filters against fixtures |
-| 3 | Database and sync | Idempotent 50-game import or fewer available, atomic jobs |
-| 4 | Stockfish and worker lease | Analyze and recover after process failure; cache keys correct |
-| 5 | Motifs and profile | Three validated detectors with counts and references |
-| 6 | Training | Generate, solve and persist verified exercise |
-| 7 | RAG | Retrieve approved source evidence |
-| 8 | Agent | Bounded multi-server verified coaching |
-| 9 | UI and eval | Complete workflow demo, tests, benchmarks, documentation |
+| POST | /api/v1/players | Create local player / link Lichess username |
+| GET | /api/v1/players/{id} | Read profile |
+| POST | /api/v1/players/{id}/sync | Schedule synchronization |
+| GET | /api/v1/players/{id}/games | Paginated completed games |
+| GET | /api/v1/games/{id} | Game detail |
+| POST | /api/v1/games/{id}/analysis | Schedule/reuse analysis |
+| GET | /api/v1/games/{id}/analysis | Read analysis |
+| GET | /api/v1/jobs/{id} | Status and progress |
+| GET | /api/v1/players/{id}/weaknesses | Pattern summary |
+| GET | /api/v1/players/{id}/skills | Skill profile |
+| GET | /api/v1/players/{id}/exercises | Offline practice list |
+| POST | /api/v1/exercises/{id}/attempts | Record move attempt |
+| POST | /api/v1/coach/chat | Coaching request |
+| GET | /api/v1/players/{id}/progress | Learning history |
 
-### First vertical slice — do this before the full system
+Long-running requests return HTTP 202 and job ID; initial UI polls status. Progress SSE can be added later, independent of MCP transport.
 
-1. Implement Python Lichess MCP endpoint with a read-only profile tool and bounded completed-game preview (fixture or small opt-in API request).
-2. Implement TypeScript ClientManager and CLI with Streamable HTTP and tool discovery.
-3. Invoke discovered tool with validated username and show normalized results.
-4. Verify terminal status, rapid and standard constraints; demonstrate invalid username and transport error handling.
-5. Close the client and server lifecycle cleanly.
+## 14. Local deployment
 
-No database, Stockfish, agent, RAG or frontend is required to prove transport. Temporary preview tool can be removed once durable sync is implemented; final get_player_games reads cached eligible games and sync_completed_games schedules persistent ingestion.
+```mermaid
+flowchart LR
+    B[Browser] --> WEB[Next.js :3000]
+    WEB --> HOST[Node host :8080]
+    HOST --> CORE[TypeScript core REST :8000]
+    HOST -->|MCP| MCP[Core MCP listener :8001]
+    MCP --> CORE
+    HOST --> O[Ollama :11434]
+    CORE --> DB[(PostgreSQL + pgvector)]
+    WORKER[Node.js + Stockfish worker] <--> DB
+    CORE --> LI[Lichess API]
+```
 
-## 18. Open decisions and references
+Frontend, host, core, database and workers can run in Docker Compose. The core process binds REST on 8000 and SDK-owned MCP on 8001; CLI-only development runs the MCP listener directly on loopback. Stockfish runs inside worker containers. Ollama may run natively on Apple Silicon to use hardware acceleration. Bind public-facing development ports to loopback; core and database are internal. Persistent volumes preserve database and model data. Use one database, one ingestion worker and up to two analysis workers initially and optional local tracing.
 
-- Confirm actual MCP SDK versions/mount lifecycles, Lichess schema and export flags.
-- Benchmark engine budgets and local memory availability before selecting final models.
-- Calibrate motif/score thresholds and define stronger statistical tests with sufficient real data.
-- Establish corpus licensing, retention and model versioning.
-- Complete multi-user authentication and isolation before any hosted release.
+## 15. Capacity and performance assumptions
 
-References:
+| Parameter | Initial estimate |
+|---|---:|
+| Players | 1 |
+| Games per initial import | 50 |
+| Average game length | 80 half-moves |
+| Positions before deduplication | 4,000 |
+| Parallel analysis workers | 2 |
+| Engine processes | 1 per worker |
 
-- [Lichess API](https://lichess.org/api)
+Approximate ideal runtime in seconds = games × half-moves × average position time ÷ workers. For 50 games, 80 plies, 0.5 seconds and 2 workers, this is 1,000 seconds (~16.7 minutes) for one evaluation per position only. Actual work requires multiple evaluations and deeper passes, and depends on CPU contention, hardware and cache hits.
+
+Target p95 <2 seconds for cached analytical API requests excluding LLM, and benchmark import plus analysis on actual hardware. These targets are unmeasured until implementation.
+
+## 16. Observability
+
+Track ingest counts, failures and rate limits; queue depth, job age, lease expirations, engine runtime and cache hit rate; REST p95; MCP tool latency and errors; LLM tokens, elapsed time and validation failures; training attempts, first-attempt accuracy and recurrence per opportunity.
+
+Propagate correlation/request/job IDs and trace context. Log structured metadata without secrets or unnecessary raw coaching content. Store engine, detector, model, prompt and retrieval versions for reproducibility.
+
+## 17. Failure handling and security
+
+| Failure | Behavior |
+|---|---|
+| Lichess outage or throttling | Use prior data, back off and retry |
+| Stockfish crash | Restart process, release or retry job |
+| Worker crashes | Reclaim expired lease; fence stale writes |
+| LLM unavailable | Dashboard and deterministic training remain functional |
+| RAG unavailable | Clearly disclose unavailable lesson evidence; no fabricated references |
+| MCP connection failure | Mark unavailable, retry boundedly and degrade |
+| Invalid generated move | Suppress/correct, using verified engine lines |
+| Insufficient data | Show sample counts and uncertainty |
+| Database unavailable | Return explicit failure, not false success |
+
+Use strict input schemas, parameterized SQL, server-side resource checks, trusted endpoints, timeouts and request-size limits. The host pins allowed MCP endpoints and tool permissions. Only verified completed games and offline exercises can be analyzed. No arbitrary live FEN feed, moves API or browser play extension; reject analysis when game eligibility cannot be verified. Public game data is local by default; cloud model use requires opt-in. Do not claim these controls prevent every misuse of standalone materials.
+
+## 18. Architecture decision records
+
+| ADR | Proposed decision |
+|---|---|
+| ADR-001 | Modular core rather than premature microservices |
+| ADR-002 | TypeScript end to end; native Stockfish via UCI |
+| ADR-003 | Streamable HTTP for integrated MCP |
+| ADR-004 | PostgreSQL and pgvector |
+| ADR-005 | PostgreSQL-backed persistent queue |
+| ADR-006 | Stockfish as chess evaluation authority |
+| ADR-007 | Separate deterministic computation from LLM reasoning |
+| ADR-008 | Hybrid structured and semantic retrieval |
+| ADR-009 | Validate chess-related LLM output |
+| ADR-010 | Local-first deployment |
+| ADR-011 | Verified completed games and independent training only |
+| ADR-012 | Deterministic baseline before machine learning |
+
+Choices are proposals, not measured performance or production commitments. Exact versions, budgets and scoring parameters will be pinned and evaluated during implementation.
+
+## 19. Implementation sequence
+
+| Phase | Build | Exit criteria |
+|---|---|---|
+| 1 | Lichess MCP server and custom host | Fetch completed games via discovered tool from CLI |
+| 2 | Persistence and ingestion | Import idempotently; watermark and job scheduling work |
+| 3 | Analysis engine and workers | Evaluate an imported game asynchronously and reproduce results |
+| 4 | Player intelligence | Produce evidence-backed weakness report |
+| 5 | Training | Generate, solve and persist verified exercise |
+| 6 | RAG | Retrieve appropriate material with source anchors |
+| 7 | LLM orchestration | Execute bounded multi-server coaching investigation |
+| 8 | Frontend and evaluation | Demonstrate complete import–analyze–learn workflow |
+
+## 20. Low-level design follow-up
+
+See [ChessMentor LLD](ChessMentor_LLD.md) for module layout, database contracts, MCP tools, interfaces, orchestration, worker leasing, motif analysis, RAG and validation details. The first vertical slice is a custom TypeScript MCP client retrieving completed Lichess games through a TypeScript MCP server. No LLM is needed to prove this slice.
+
+### References
+
+- [Lichess official API](https://lichess.org/api)
 - [Lichess API tips](https://lichess.org/page/api-tips)
 - [Lichess fair play](https://lichess.org/page/fair-play)
-- [MCP TypeScript client SDK](https://ts.sdk.modelcontextprotocol.io/client)
-- [MCP Python ASGI integration](https://py.sdk.modelcontextprotocol.io/run/asgi/)
-- [PostgreSQL SELECT locking](https://www.postgresql.org/docs/current/sql-select.html)
+- [Lichess open database](https://database.lichess.org/)
 - [Stockfish](https://stockfishchess.org/about/)
+- [Official MCP TypeScript SDK (client and server)](https://github.com/modelcontextprotocol/typescript-sdk)
+- [Drizzle migrations](https://orm.drizzle.team/docs/kit-overview)
+- [chess.js](https://jhlywa.github.io/chess.js/)
+- [PostgreSQL SELECT locking clause](https://www.postgresql.org/docs/current/sql-select.html)
