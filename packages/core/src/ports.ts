@@ -13,6 +13,14 @@ export interface AnalysisResult {
   gameId: string;
   provider: string;
   completed: boolean;
+  fen?: string;
+  depth?: number;
+  bestMove?: string;
+  principalVariation?: string[];
+  score?: {
+    type: "cp" | "mate";
+    value: number;
+  };
 }
 
 export interface AnalysisEngine {

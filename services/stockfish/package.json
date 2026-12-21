@@ -1,0 +1,13 @@
+{
+  "name": "@echojojo/stockfish",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx src/main.ts"
+  },
+  "dependencies": {
+    "@echojojo/core": "*",
+    "tsx": "^4.23.16"
+  }
+}

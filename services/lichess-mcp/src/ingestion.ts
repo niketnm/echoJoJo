@@ -3,6 +3,7 @@ import { Pool } from "pg";
 
 import { LichessClient } from "./clients/lichess.client.js";
 import type { Game } from "./schemas/game.schemas.js";
+import { extractPositions, PositionExtractionError } from "@echojojo/core";
 
 export async function initializeDatabase(pool: Pool): Promise<void> {
   await pool.query(`
@@ -59,6 +60,107 @@ export async function initializeDatabase(pool: Pool): Promise<void> {
       game_id uuid NOT NULL REFERENCES games.games(id),
       color text NOT NULL CHECK (color IN ('white', 'black')),
       PRIMARY KEY (player_id, game_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS games.positions (
+      game_id uuid NOT NULL REFERENCES games.games(id) ON DELETE CASCADE,
+      ply integer NOT NULL,
+      move_number integer NOT NULL,
+      side_to_move text NOT NULL CHECK (side_to_move IN ('w', 'b')),
+      uci text NOT NULL,
+      san text NOT NULL,
+      fen_before text NOT NULL,
+      fen_after text NOT NULL,
+      is_check boolean NOT NULL,
+      is_checkmate boolean NOT NULL,
+      is_draw boolean NOT NULL,
+      is_game_over boolean NOT NULL,
+      PRIMARY KEY (game_id, ply)
+    );
+
+    CREATE TABLE IF NOT EXISTS games.position_analysis (
+      game_id uuid NOT NULL REFERENCES games.games(id) ON DELETE CASCADE,
+      ply integer NOT NULL,
+      provider text NOT NULL,
+      depth integer NOT NULL,
+      score_type text NOT NULL CHECK (score_type IN ('cp', 'mate')),
+      score_value integer NOT NULL,
+      best_move text,
+      principal_variation jsonb NOT NULL DEFAULT '[]'::jsonb,
+      analyzed_at timestamptz NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (game_id, ply, provider, depth)
+    );
+
+    CREATE TABLE IF NOT EXISTS games.move_classifications (
+      game_id uuid NOT NULL REFERENCES games.games(id) ON DELETE CASCADE,
+      ply integer NOT NULL,
+      move_uci text NOT NULL,
+      move_san text,
+      side_to_move text NOT NULL CHECK (side_to_move IN ('w', 'b')),
+      provider text NOT NULL,
+      depth integer NOT NULL,
+      best_move text,
+      played_score_type text,
+      played_score_value integer,
+      best_score_cp integer,
+      played_score_cp integer,
+      cp_loss integer,
+      classification text CHECK (classification IN (
+        'best', 'good', 'inaccuracy', 'mistake', 'blunder', 'mate'
+      )),
+      analyzed_at timestamptz NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (game_id, ply, provider, depth)
+    );
+
+    CREATE TABLE IF NOT EXISTS games.analysis_jobs (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      game_id uuid NOT NULL REFERENCES games.games(id) ON DELETE CASCADE,
+      provider text NOT NULL DEFAULT 'stockfish',
+      depth integer NOT NULL,
+      status text NOT NULL CHECK (status IN (
+        'pending', 'running', 'completed', 'failed'
+      )),
+      total_positions integer NOT NULL DEFAULT 0,
+      processed_positions integer NOT NULL DEFAULT 0,
+      error text,
+      created_at timestamptz NOT NULL DEFAULT NOW(),
+      started_at timestamptz,
+      completed_at timestamptz
+    );
+
+    CREATE TABLE IF NOT EXISTS identity.player_weaknesses (
+      player_id uuid NOT NULL REFERENCES identity.players(id) ON DELETE CASCADE,
+      dimension text NOT NULL,
+      opportunities integer NOT NULL,
+      missed integer NOT NULL,
+      miss_rate integer NOT NULL,
+      avg_cp_loss integer NOT NULL,
+      recomputed_at timestamptz NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (player_id, dimension)
+    );
+
+    CREATE TABLE IF NOT EXISTS games.training_exercises (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      player_id uuid NOT NULL REFERENCES identity.players(id) ON DELETE CASCADE,
+      source_game_id uuid NOT NULL REFERENCES games.games(id) ON DELETE CASCADE,
+      source_ply integer NOT NULL,
+      dimension text NOT NULL,
+      fen text NOT NULL,
+      solution_uci text NOT NULL,
+      solution_san text,
+      cp_loss integer,
+      created_at timestamptz NOT NULL DEFAULT NOW(),
+      UNIQUE (source_game_id, source_ply)
+    );
+
+    CREATE TABLE IF NOT EXISTS games.training_attempts (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+      exercise_id uuid NOT NULL REFERENCES games.training_exercises(id) ON DELETE CASCADE,
+      player_id uuid NOT NULL REFERENCES identity.players(id) ON DELETE CASCADE,
+      attempted_move text NOT NULL,
+      correct boolean NOT NULL,
+      elapsed_ms integer,
+      attempted_at timestamptz NOT NULL DEFAULT NOW()
     );
   `);
 }
@@ -136,12 +238,72 @@ export async function ingestLichess(
       ],
     );
 
-    if (result.rowCount === 0) {
+    let gameId: string;
+    if (result.rowCount && result.rows[0]) {
+      gameId = result.rows[0].id as string;
+      importedGames += 1;
+    } else {
+      const existing = await pool.query(
+        "SELECT id FROM games.games WHERE platform = 'lichess' AND external_id = $1",
+        [game.id],
+      );
+      if (!existing.rows[0]) {
+        throw new Error(`Failed to resolve persisted game ${game.id}`);
+      }
+      gameId = existing.rows[0].id as string;
       skippedGames += 1;
-      continue;
     }
 
-    const gameId = result.rows[0].id as string;
+    let extracted;
+    try {
+      extracted = extractPositions(initialFen, game.moves);
+    } catch (error) {
+      if (error instanceof PositionExtractionError) {
+        throw new Error(
+          `Position extraction failed for game ${game.id}: ${error.message}`,
+        );
+      }
+      throw error;
+    }
+
+    for (const position of extracted.positions) {
+      await pool.query(
+        `
+          INSERT INTO games.positions (
+            game_id, ply, move_number, side_to_move, uci, san,
+            fen_before, fen_after, is_check, is_checkmate,
+            is_draw, is_game_over
+          )
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+          ON CONFLICT (game_id, ply) DO UPDATE SET
+            move_number = EXCLUDED.move_number,
+            side_to_move = EXCLUDED.side_to_move,
+            uci = EXCLUDED.uci,
+            san = EXCLUDED.san,
+            fen_before = EXCLUDED.fen_before,
+            fen_after = EXCLUDED.fen_after,
+            is_check = EXCLUDED.is_check,
+            is_checkmate = EXCLUDED.is_checkmate,
+            is_draw = EXCLUDED.is_draw,
+            is_game_over = EXCLUDED.is_game_over
+        `,
+        [
+          gameId,
+          position.ply,
+          position.moveNumber,
+          position.sideToMove,
+          position.uci,
+          position.san,
+          position.fenBefore,
+          position.fenAfter,
+          position.isCheck,
+          position.isCheckmate,
+          position.isDraw,
+          position.isGameOver,
+        ],
+      );
+    }
+
     const whiteId = game.players.white.user?.id?.toLowerCase();
     const color = whiteId === username.toLowerCase() ? "white" : "black";
 
@@ -153,9 +315,65 @@ export async function ingestLichess(
       `,
       [playerId, gameId, color],
     );
-
-    importedGames += 1;
   }
 
   return { importedGames, skippedGames, playerId };
+}
+
+export async function backfillExtractedPositions(pool: Pool): Promise<number> {
+  const games = await pool.query(
+    "SELECT id, external_id, initial_fen, raw_moves FROM games.games",
+  );
+  let extractedGames = 0;
+
+  for (const game of games.rows as Array<{
+    id: string;
+    external_id: string;
+    initial_fen: string;
+    raw_moves: string;
+  }>) {
+    const extracted = extractPositions(game.initial_fen, game.raw_moves);
+
+    for (const position of extracted.positions) {
+      await pool.query(
+        `
+          INSERT INTO games.positions (
+            game_id, ply, move_number, side_to_move, uci, san,
+            fen_before, fen_after, is_check, is_checkmate,
+            is_draw, is_game_over
+          )
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+          ON CONFLICT (game_id, ply) DO UPDATE SET
+            move_number = EXCLUDED.move_number,
+            side_to_move = EXCLUDED.side_to_move,
+            uci = EXCLUDED.uci,
+            san = EXCLUDED.san,
+            fen_before = EXCLUDED.fen_before,
+            fen_after = EXCLUDED.fen_after,
+            is_check = EXCLUDED.is_check,
+            is_checkmate = EXCLUDED.is_checkmate,
+            is_draw = EXCLUDED.is_draw,
+            is_game_over = EXCLUDED.is_game_over
+        `,
+        [
+          game.id,
+          position.ply,
+          position.moveNumber,
+          position.sideToMove,
+          position.uci,
+          position.san,
+          position.fenBefore,
+          position.fenAfter,
+          position.isCheck,
+          position.isCheckmate,
+          position.isDraw,
+          position.isGameOver,
+        ],
+      );
+    }
+
+    extractedGames += 1;
+  }
+
+  return extractedGames;
 }

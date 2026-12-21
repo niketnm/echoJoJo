@@ -22,7 +22,14 @@ The repository currently contains the first deployable vertical slice:
 | Provider contracts | Implemented | Core interfaces reserved for analysis, RAG, coaching, and training |
 | Game synchronization UI | Implemented | The username field calls the host proxy and ingestion endpoint |
 | Persistence integration | Implemented | Lichess players and completed games persist idempotently in PostgreSQL |
-| Stockfish | Planned | No engine or chess worker is deployed |
+| Chess.js replay | Implemented | Stored SAN or UCI moves are replayed with chess.js |
+| Position extraction | Implemented | Ply, normalized UCI, SAN, and before/after FEN values persist per game |
+| Stockfish | Implemented | Dockerized UCI service accepts FEN and bounded depth |
+| Game-level analysis | Implemented | One stored game can be analyzed for the first 20 plies and results persist |
+| Move classification | Implemented | Centipawn loss classifies best/good/inaccuracy/mistake/blunder/mate |
+| Analysis jobs | Implemented | Durable pending/running/completed/failed jobs process up to 100 bounded plies |
+| Player weakness summary | Implemented | Opening/middlegame/endgame move-accuracy evidence with sample thresholds |
+| Personalized training | Implemented | Generated exercises and persisted attempt validation |
 | RAG | Planned | No ingestion, embedding, or retrieval pipeline is deployed |
 | LLM / Ollama | Planned | No model runtime or coach orchestration is deployed |
 
@@ -449,8 +456,9 @@ Choices are proposals, not measured performance or production commitments. Exact
 **Current status:** Phase 1 and player/game ingestion are implemented. The
 Dockerized host, Lichess MCP service, PostgreSQL database, username UI, player
 upsert, completed-game ingestion, and idempotent deduplication are connected.
-Stockfish analysis, player intelligence, training, RAG, and LLM orchestration
-remain future work.
+Chess.js replay and per-ply FEN extraction are implemented. Stockfish FEN
+analysis is implemented through a bounded UCI service. Analysis persistence,
+player intelligence, training, RAG, and LLM orchestration remain future work.
 
 ## 20. Low-level design follow-up
 

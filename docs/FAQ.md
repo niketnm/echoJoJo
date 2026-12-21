@@ -18,7 +18,14 @@ The repository has an initial Dockerized MVP shell:
 - Implemented: static training dashboard, Docker host, Lichess MCP tools,
   PostgreSQL with pgvector, Docker networking, provider-neutral core contracts,
   username entry, game synchronization, and idempotent player/game ingestion
-- Planned: Stockfish analysis, weakness detection, training exercises, RAG,
+- Implemented: chess.js replay, SAN/UCI normalization, and per-ply FEN extraction
+- Implemented: Dockerized Stockfish FEN analysis with bounded depth
+- Implemented: bounded first-20-ply game analysis with persisted scores and principal variations
+- Implemented: move classification from centipawn loss
+- Implemented: bounded asynchronous Stockfish analysis jobs with status polling
+- Implemented: evidence-backed opening/middlegame/endgame weakness aggregation
+- Implemented: generated exercises and persisted attempt validation
+- Planned: full-game asynchronous analysis, weakness detection, training exercises, RAG,
   and LLM coaching
 
 This status describes the working vertical slice. The product requirements below
@@ -631,6 +638,9 @@ The MVP is considered complete when all of the following are implemented:
 - [x] PostgreSQL with pgvector runs in Docker.
 - [x] Lichess usernames synchronize player and completed-game data.
 - [x] Repeated synchronization does not duplicate persisted games.
+- [x] Stored games are replayed with chess.js and FEN positions are persisted.
+- [x] Bounded FEN positions can be analyzed through a Dockerized Stockfish service.
+- [x] One stored game can be analyzed for the first 20 plies and results persist.
 
 **Remaining**
 

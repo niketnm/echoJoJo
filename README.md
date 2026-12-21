@@ -38,6 +38,10 @@ Both application containers use shared provider-neutral contracts and can access
   application boundary.
 - [The Lichess MCP service](services/lichess-mcp/) owns Lichess API access,
   username validation, request rate limiting, and MCP tool registration.
+- [The core chess package](packages/core/) provides chess.js move replay and
+  SAN/UCI/FEN position extraction.
+- [The Stockfish service](services/stockfish/) provides bounded UCI position
+  analysis over a separate container and HTTP API.
 - [The core package](packages/core/) contains provider-neutral interfaces for
   future analysis, retrieval, coaching, and training integrations.
 - [The database package](packages/database/) owns Drizzle and PostgreSQL access.

@@ -19,10 +19,17 @@ The repository currently implements:
 - Provider-neutral core interfaces for Stockfish, RAG, coaching, and training
 - PostgreSQL player and completed-game ingestion through the Lichess sync endpoint
 - Idempotent player upserts and game deduplication
+- chess.js replay supporting SAN and UCI move notation
+- Persisted per-ply positions with normalized UCI, SAN, and before/after FEN
+- Dockerized Stockfish FEN analysis and persisted first-20-ply game analysis
+- Move-perspective centipawn-loss and move classification persistence
+- Durable in-process Stockfish analysis jobs with persisted progress and status
+- Persisted phase-based player weakness snapshots with missed/opportunity rates
+- Server-generated training exercises and persisted move attempts
 
 Not yet implemented:
 
-- Stockfish engine and worker process
+- Stockfish analysis persistence and game-level worker jobs
 - RAG retrieval
 - LLM orchestration
 
@@ -445,8 +452,10 @@ Choices are proposals, not measured performance or production commitments. Exact
 **Current status:** Phase 1 and database-backed player/game ingestion are
 implemented. The web host proxies username sync requests to the Lichess MCP
 service, which fetches the profile and completed games and performs idempotent
-PostgreSQL writes. Stockfish, player intelligence, training, RAG, and LLM phases
-remain future work.
+PostgreSQL writes. Chess.js replay and per-ply position persistence are implemented.
+A Dockerized Stockfish UCI service accepts bounded FEN analysis. The MVP currently
+persists the first 20 plies of a selected stored game at depth 8. Full-game,
+asynchronous workers, player intelligence, training, RAG, and LLM phases remain future work.
 
 ## 20. Low-level design follow-up
 

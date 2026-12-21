@@ -11,6 +11,7 @@ COPY packages/database/package.json packages/database/package.json
 RUN npm ci
 
 COPY services/lichess-mcp services/lichess-mcp
+COPY packages/core packages/core
 COPY packages/database packages/database
 
 WORKDIR /app/services/lichess-mcp

@@ -119,6 +119,37 @@
             </div>
             <div class="chart" id="chart" aria-label="Weekly puzzle activity"></div>
           </article>
+
+          <article class="engine-card">
+            <div class="section-heading compact">
+              <h2>Stockfish test</h2>
+              <span class="engine-status"><i></i> Ready</span>
+            </div>
+            <label class="fen-field" for="fen-input">
+              <span>FEN</span>
+              <input id="fen-input" type="text" value="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" />
+            </label>
+            <div class="engine-controls">
+              <label>
+                Depth
+                <select id="engine-depth">
+                  <option value="8">8</option>
+                  <option value="10" selected>10</option>
+                  <option value="12">12</option>
+                  <option value="16">16</option>
+                </select>
+              </label>
+              <button class="analyze-button" id="analyze-button">Analyze <span>→</span></button>
+            </div>
+            <div class="game-analysis-controls">
+              <input id="game-id-input" type="text" placeholder="Lichess game ID" aria-label="Lichess game ID" />
+              <button class="classify-button" id="classify-button">Classify moves</button>
+            </div>
+            <button class="full-analysis-button" id="full-analysis-button">Start full analysis</button>
+            <div class="engine-result" id="engine-result">
+              <span>Waiting for position</span>
+            </div>
+          </article>
         </aside>
       </section>
     </main>

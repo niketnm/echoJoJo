@@ -13,6 +13,7 @@
   "type": "module",
   "dependencies": {
     "@echojojo/database": "*",
+    "@echojojo/core": "*",
     "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/server": "^2.5.0",
     "http": "^0.0.1-security",
