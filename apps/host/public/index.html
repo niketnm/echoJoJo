@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>EchoJoJo — Training</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <aside class="sidebar">
+      <a class="brand" href="#" aria-label="EchoJoJo home">
+        <span class="brand-mark">♞</span>
+        <span>Echo<span>JoJo</span></span>
+      </a>
+
+      <nav class="nav" aria-label="Primary navigation">
+        <button class="nav-item" data-view="Dashboard"><span class="nav-icon">⌂</span><span>Dashboard</span></button>
+        <button class="nav-item active" data-view="Training"><span class="nav-icon">♟</span><span>Training</span></button>
+        <button class="nav-item" data-view="Games"><span class="nav-icon">◎</span><span>Games</span></button>
+        <button class="nav-item" data-view="Analysis"><span class="nav-icon">⌁</span><span>Analysis</span></button>
+      </nav>
+
+      <div class="sidebar-bottom">
+        <button class="nav-item" data-view="Settings"><span class="nav-icon">⚙</span><span>Settings</span></button>
+        <div class="profile">
+          <div class="avatar">JD</div>
+          <div>
+            <strong>JojoDev</strong>
+            <span><i></i> 1842 Rapid</span>
+          </div>
+          <button class="more" aria-label="Profile options">•••</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">Lichess Training</p>
+          <h1 id="page-title">Training</h1>
+        </div>
+        <div class="top-actions">
+          <label class="username-field" for="lichess-username">
+            <span>@</span>
+            <input id="lichess-username" type="text" maxlength="30" autocomplete="username" placeholder="Lichess username" aria-label="Lichess username" />
+          </label>
+          <button class="sync-button" id="sync-button"><span class="sync-icon">↻</span> Sync all games</button>
+          <button class="icon-button" aria-label="Notifications">♢<span class="notification-dot"></span></button>
+        </div>
+      </header>
+
+      <section class="training-layout">
+        <div class="left-column">
+          <article class="daily-card">
+            <div class="daily-content">
+              <div class="card-kicker"><span class="pulse"></span> Daily training</div>
+              <h2>Today's puzzle</h2>
+              <p>Find the best move and keep your streak alive.</p>
+              <button class="start-button" id="start-puzzle">Start puzzle <span>→</span></button>
+            </div>
+            <div class="puzzle-preview" aria-hidden="true">
+              <div class="preview-board" id="preview-board"></div>
+              <div class="preview-glow"></div>
+            </div>
+          </article>
+
+          <article class="weakness-card">
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">Personalized</p>
+                <h2>Weaknesses to work on</h2>
+              </div>
+              <button class="text-button">View all <span>→</span></button>
+            </div>
+            <div class="weakness-list">
+              <button class="weakness-row" data-topic="Rook endgames">
+                <span class="topic-icon rook">♜</span>
+                <span class="topic-copy"><strong>Rook endgames</strong><small>12 missed · 16 opportunities</small></span>
+                <span class="miss-rate"><b>75%</b><small>miss rate</small></span>
+                <span class="chevron">›</span>
+              </button>
+              <button class="weakness-row" data-topic="Knight forks">
+                <span class="topic-icon knight">♞</span>
+                <span class="topic-copy"><strong>Knight forks</strong><small>18 missed · 30 opportunities</small></span>
+                <span class="miss-rate"><b>60%</b><small>miss rate</small></span>
+                <span class="chevron">›</span>
+              </button>
+              <button class="weakness-row" data-topic="Back-rank threats">
+                <span class="topic-icon backrank">♚</span>
+                <span class="topic-copy"><strong>Back-rank threats</strong><small>8 missed · 20 opportunities</small></span>
+                <span class="miss-rate"><b>40%</b><small>miss rate</small></span>
+                <span class="chevron">›</span>
+              </button>
+            </div>
+          </article>
+        </div>
+
+        <aside class="right-column">
+          <article class="streak-card">
+            <div class="section-heading compact">
+              <h2>Training streak</h2>
+              <span class="flame">◆</span>
+            </div>
+            <div class="streak-main">
+              <div><strong>7</strong><span>days</span></div>
+              <div class="week" id="week"></div>
+            </div>
+            <p class="streak-message"><span>✓</span> You're on fire. 2 more for a new record.</p>
+          </article>
+
+          <article class="progress-card">
+            <div class="section-heading compact">
+              <h2>This week</h2>
+              <span class="week-range">Dec 14–20</span>
+            </div>
+            <div class="metric-grid">
+              <div><strong>24</strong><span>Puzzles</span></div>
+              <div><strong>82%</strong><span>Accuracy</span></div>
+            </div>
+            <div class="chart" id="chart" aria-label="Weekly puzzle activity"></div>
+          </article>
+        </aside>
+      </section>
+    </main>
+
+    <div class="toast" id="toast" role="status"></div>
+    <script src="/app.js"></script>
+  </body>
+</html>

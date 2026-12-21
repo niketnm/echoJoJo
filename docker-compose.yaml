@@ -1,29 +1,59 @@
 services:
-
   postgres:
-
     image: pgvector/pgvector:pg17
-
     container_name: echojojo-postgres
-
     restart: unless-stopped
-
     environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
-
+      POSTGRES_USER: ${POSTGRES_USER:-echojojo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-echojojo}
+      POSTGRES_DB: ${POSTGRES_DB:-echojojo}
     ports:
       - "127.0.0.1:5432:5432"
-
     volumes:
       - postgres_data:/var/lib/postgresql/data
-
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 10s
       timeout: 5s
       retries: 5
+    networks:
+      - echojojo
+
+  host:
+    build:
+      context: .
+      dockerfile: apps/host/Dockerfile
+    container_name: echojojo-host
+    restart: unless-stopped
+    environment:
+      PORT: 4173
+      LICHESS_MCP_URL: http://lichess-mcp:8001
+    ports:
+      - "4173:4173"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - echojojo
+
+  lichess-mcp:
+    build:
+      context: .
+      dockerfile: services/lichess-mcp/Dockerfile
+    container_name: echojojo-lichess-mcp
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-echojojo}:${POSTGRES_PASSWORD:-echojojo}@postgres:5432/${POSTGRES_DB:-echojojo}
+    ports:
+      - "127.0.0.1:8001:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - echojojo
 
 volumes:
   postgres_data:
+
+networks:
+  echojojo:

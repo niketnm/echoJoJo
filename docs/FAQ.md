@@ -2,7 +2,7 @@
 
 **Version:** 1.0  
 **Author:** Niket Malihalli  
-**Status:** Proposed  
+**Status:** Revised / In progress
 **Product type:** AI-powered personalized chess training platform
 
 ---
@@ -10,6 +10,19 @@
 # Part I — Press Release (Working Backwards)
 
 ## Introducing ChessMentor: An AI chess coach that learns from every game you play
+
+### Current implementation status
+
+The repository has an initial Dockerized MVP shell:
+
+- Implemented: static training dashboard, Docker host, Lichess MCP tools,
+  PostgreSQL with pgvector, Docker networking, provider-neutral core contracts,
+  username entry, game synchronization, and idempotent player/game ingestion
+- Planned: Stockfish analysis, weakness detection, training exercises, RAG,
+  and LLM coaching
+
+This status describes the working vertical slice. The product requirements below
+remain the target for subsequent phases.
 
 ChessMentor is a personalized chess training platform that helps players improve by analyzing their completed games, understanding recurring weaknesses and creating adaptive training programs tailored to their individual playing styles.
 
@@ -480,6 +493,26 @@ Create a curated evaluation dataset containing known chess positions, expected t
 
 # Part X — Proposed Technology Stack
 
+## Current implementation
+
+| Layer | Current technology |
+|---|---|
+| Frontend | Static HTML, CSS, and JavaScript |
+| Host runtime | Node.js, TypeScript, ESM |
+| MCP service | TypeScript MCP SDK v2 |
+| Lichess adapter | Node fetch with NDJSON streaming |
+| Database | PostgreSQL 17 with pgvector |
+| Persistence package | Drizzle ORM and node-postgres |
+| Containerization | Docker Compose |
+
+The following remain target technologies until implemented:
+
+- React/Next.js UI
+- Stockfish and chess.js
+- PostgreSQL-backed worker jobs
+- RAG retrieval and embeddings
+- Ollama or another configurable LLM
+
 | Layer | Technology |
 |---|---|
 | Frontend | React, Next.js |
@@ -508,6 +541,16 @@ Avoid Kafka, Kubernetes and dedicated distributed databases until there is a dem
 # Part XI — MVP Scope
 
 ## In scope
+
+### Currently implemented
+
+- Dockerized host UI and Lichess MCP service.
+- Lichess player-profile and completed-game tool endpoints.
+- Username entry and local browser persistence.
+- PostgreSQL with pgvector in Docker.
+- Provider-neutral contracts for future analysis, RAG, LLM, and training adapters.
+
+### Target MVP scope
 
 - Lichess integration.
 - Import up to 50 completed rapid games initially.
@@ -579,10 +622,18 @@ Allow professional coaches to access authorized student analytics and construct 
 
 # Part XIV — Definition of Done
 
-The MVP is considered complete when:
+The MVP is considered complete when all of the following are implemented:
 
-- [ ] A user can import their completed Lichess games.
-- [ ] Games are validated and persistently stored.
+**Completed**
+
+- [x] Architecture and setup instructions are documented.
+- [x] The application runs locally through Docker Compose.
+- [x] PostgreSQL with pgvector runs in Docker.
+- [x] Lichess usernames synchronize player and completed-game data.
+- [x] Repeated synchronization does not duplicate persisted games.
+
+**Remaining**
+
 - [ ] Stockfish analyzes games asynchronously.
 - [ ] Analysis results are reusable and reproducible.
 - [ ] Recurring weaknesses are identified with supporting evidence.
@@ -594,8 +645,6 @@ The MVP is considered complete when:
 - [ ] RAG retrieves relevant educational material.
 - [ ] Training performance is recorded.
 - [ ] Automated evaluation and integration tests pass.
-- [ ] The complete application runs locally through Docker Compose.
-- [ ] Architecture and setup instructions are documented.
 
 ---
 

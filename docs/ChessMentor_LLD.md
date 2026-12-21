@@ -1,12 +1,32 @@
-# ChessMentor — High-Level Design (HLD)
+# ChessMentor — Low-Level Design (LLD)
 
 **Version:** 2.0 — TypeScript-first  
 **Author:** Niket Malihalli  
-**Status:** Proposed  
+**Status:** Revised / In progress
 **Reference:** [ChessMentor PR/FAQ & PRD](ChessMentor_PRFAQ_PRD.md)  
 **Companion:** [Low-Level Design](ChessMentor_LLD.md)
 
 ## 1. Introduction
+
+### Current implementation status
+
+The repository currently implements:
+
+- Dockerized host UI, Lichess MCP service, PostgreSQL, and pgvector image
+- Static HTML/CSS/JavaScript training dashboard
+- Lichess player-profile and completed-game MCP tools
+- Username validation and browser-local persistence
+- Provider-neutral core interfaces for Stockfish, RAG, coaching, and training
+- PostgreSQL player and completed-game ingestion through the Lichess sync endpoint
+- Idempotent player upserts and game deduplication
+
+Not yet implemented:
+
+- Stockfish engine and worker process
+- RAG retrieval
+- LLM orchestration
+
+The remaining design sections are target specifications, not existing guarantees.
 
 ChessMentor ingests completed games from Lichess, performs deterministic Stockfish analysis, identifies recurring weaknesses and creates adaptive training. It combines a data pipeline, chess engine, player intelligence, retrieval-augmented generation (RAG), and a custom Model Context Protocol (MCP) host. The purpose is to teach independent chess decision-making, not to assist live play.
 
@@ -29,7 +49,11 @@ The MVP supports one local user and an initial import of up to 50 completed stan
 
 ## 3. System architecture
 
-Use a TypeScript modular monolith with independently scalable worker processes, a separate TypeScript host and React/Next.js frontend. Five MCP server packages are logical interfaces composed into one core deployment, not five mandatory deployments. The first vertical slice runs only the host CLI and Lichess MCP server. This revision supersedes the technology choices in the original PRD; product requirements remain unchanged.
+Use a TypeScript modular monolith with independently deployable adapters and
+Dockerized services. Five future MCP server packages are logical boundaries rather
+than mandatory initial deployments. The current implemented services are a static
+web host and the Lichess MCP server. Provider-neutral contracts reserve integration
+points for later Stockfish, RAG, and LLM implementations.
 
 ```mermaid
 flowchart TD
@@ -69,7 +93,7 @@ The frontend never talks directly to the engine, database, LLM or MCP servers. T
 
 | Component | Runtime | Ownership |
 |---|---|---|
-| Frontend | Next.js / React | Onboarding, game replay, board, training, dashboard and chat |
+| Frontend | Static HTML/CSS/JavaScript MVP; React/Next.js target | Training dashboard and username selection |
 | Application backend / MCP host | Node.js / TypeScript | Public REST, session context, LLM orchestration, tool policy, streaming, validated responses |
 | Core service | Node.js / Fastify / MCP TypeScript SDK | API ingestion, chess rules, analysis scheduling, aggregation, exercises, retrieval, persistence |
 | Worker | Node.js / chess.js / Stockfish | Lease jobs, replay, bounded engine evaluation, detectors, result persistence, retries |
@@ -85,7 +109,7 @@ The TypeScript worker imports the shared core domain packages but runs in a sepa
 |---|---|
 | Application runtime | Node.js supported LTS, TypeScript strict mode, ESM |
 | Monorepo | pnpm workspaces, single lockfile, shared TypeScript settings |
-| Web | React / Next.js, chessboard component |
+| Web | Static HTML/CSS/JavaScript MVP; React/Next.js and chessboard component target |
 | REST | Fastify, shared Zod schemas |
 | MCP | Official TypeScript SDK v2 stable line; client, server and Node transport packages; pin compatible versions |
 | Lichess adapter | Node fetch, streaming NDJSON, AbortSignal |
@@ -343,7 +367,11 @@ flowchart LR
     CORE --> LI[Lichess API]
 ```
 
-Frontend, host, core, database and workers can run in Docker Compose. The core process binds REST on 8000 and SDK-owned MCP on 8001; CLI-only development runs the MCP listener directly on loopback. Stockfish runs inside worker containers. Ollama may run natively on Apple Silicon to use hardware acceleration. Bind public-facing development ports to loopback; core and database are internal. Persistent volumes preserve database and model data. Use one database, one ingestion worker and up to two analysis workers initially and optional local tracing.
+The current Compose stack runs a static host on port 4173, the Lichess MCP service
+on port 8001, and PostgreSQL with pgvector on port 5432. These containers share an
+internal Docker network. Future core REST, worker, Stockfish, RAG, and LLM services
+should extend this topology or be promoted to separate deployments after the MVP
+proves the provider boundaries.
 
 ## 15. Capacity and performance assumptions
 
@@ -413,6 +441,12 @@ Choices are proposals, not measured performance or production commitments. Exact
 | 6 | RAG | Retrieve appropriate material with source anchors |
 | 7 | LLM orchestration | Execute bounded multi-server coaching investigation |
 | 8 | Frontend and evaluation | Demonstrate complete import–analyze–learn workflow |
+
+**Current status:** Phase 1 and database-backed player/game ingestion are
+implemented. The web host proxies username sync requests to the Lichess MCP
+service, which fetches the profile and completed games and performs idempotent
+PostgreSQL writes. Stockfish, player intelligence, training, RAG, and LLM phases
+remain future work.
 
 ## 20. Low-level design follow-up
 
